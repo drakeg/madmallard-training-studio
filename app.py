@@ -30,7 +30,7 @@ def security_context():
 
 @app.before_request
 def protect():
-    if request.method == 'POST' and not hmac.compare_digest(session.get('csrf', ''), request.form.get('csrf', '!')):
+    if request.method == 'POST' and (not session.get('csrf') or not hmac.compare_digest(session['csrf'].encode(), request.form.get('csrf', '').encode())):
         abort(403)
     if demo_mode():
         return
@@ -49,7 +49,7 @@ def setup():
     token = os.getenv('TRAINING_SETUP_TOKEN')
     if not token: return 'Set TRAINING_SETUP_TOKEN before owner registration.', 503
     if request.method == 'POST':
-        if not hmac.compare_digest(token, request.form.get('token','')): abort(403)
+        if not hmac.compare_digest(token.encode(), request.form.get('token','').encode()): abort(403)
         username = request.form.get('username','').strip()
         password = request.form.get('password','')
         if not 1 <= len(username) <= 80 or not 12 <= len(password) <= 256: abort(400)
