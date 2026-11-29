@@ -6,7 +6,7 @@
 Local-first walkthrough to approved staff training packages. Initial buyer: independent RV parks. Pilot price hypothesis: $549; demand not yet validated.
 
 ## Prototype
-Manual entry of up to 15 steps, immutable saved step content, approval and text checklist/Mermaid source exports from the same revision. Recording upload, whisper.cpp, AI drafting, rendered diagrams, video and current-revision tracking are planned, not implemented.
+Manual entry of up to 15 steps, immutable saved step content, approval and text checklist/Mermaid source exports from the same revision. whisper.cpp, AI drafting, rendered diagrams, video and current-revision tracking are planned, not implemented.
 
 Run `docker compose up --build -d` and open http://localhost:8098. Data persists in a named volume. Loopback only by default. Owner authentication and CSRF protection are available locally; use HTTPS before exposing credentials on untrusted networks. Use fictional data only.
 
@@ -19,3 +19,6 @@ Vercel automatically uses `/tmp/training.sqlite3`, ignoring `TRAINING_DB` in tha
 
 ## Owner setup (Docker)
 Set `TRAINING_SETUP_TOKEN` and `TRAINING_SECRET` to independent strong random values in `.env` before starting Compose (for example, generate each with `openssl rand -hex 32`). Open `/setup`, enter the token and choose a username and password of at least 12 characters. Credentials are hashed in SQLite; registration closes after the first account. Vercel remains an unauthenticated fictional-data demo; set a stable `TRAINING_SECRET` in Vercel for CSRF sessions across instances. Do not enter customer data there.
+
+## Recording library
+Authenticated local owners can upload and download WAV, MP3, M4A, MP4, WebM, OGG and FLAC files. Limits: 50 MiB/file and 500 MiB of stored media total. Files are stored in the persistent SQLite volume and downloaded as attachments; extensions are checked but media contents are not decoded or validated yet. No recording routes are available on Vercel. Transcription, deletion, and larger media support remain planned.
