@@ -8,7 +8,7 @@ Local-first walkthrough to approved staff training packages. Initial buyer: inde
 ## Prototype
 Manual entry of up to 15 steps, immutable saved step content, approval and text checklist/Mermaid source exports from the same revision. Recording upload, whisper.cpp, AI drafting, rendered diagrams, video and current-revision tracking are planned, not implemented.
 
-Run `docker compose up --build -d` and open http://localhost:8098. Data persists in a named volume. Loopback only by default: this prototype has no authentication or CSRF protection and must not be exposed to customers or untrusted networks. Use fictional data only.
+Run `docker compose up --build -d` and open http://localhost:8098. Data persists in a named volume. Loopback only by default. Owner authentication and CSRF protection are available locally; use HTTPS before exposing credentials on untrusted networks. Use fictional data only.
 
 Try a fictional late arrival: check reservation, confirm assigned site, place welcome packet in lockbox, record handoff. Approve before exporting.
 
@@ -16,3 +16,6 @@ Tests: `python -m unittest -v` after installing requirements. See SPRINTS.md, BA
 
 ## Vercel demonstration
 Vercel automatically uses `/tmp/training.sqlite3`, ignoring `TRAINING_DB` in that environment. This is ephemeral, instance-local, unauthenticated storage; records may disappear or differ between requests and are not private. Use fictional data only. Docker retains its persistent volume. Production hosted use requires authentication and a durable external database.
+
+## Owner setup (Docker)
+Set `TRAINING_SETUP_TOKEN` and `TRAINING_SECRET` to independent strong random values in `.env` before starting Compose (for example, generate each with `openssl rand -hex 32`). Open `/setup`, enter the token and choose a username and password of at least 12 characters. Credentials are hashed in SQLite; registration closes after the first account. Vercel remains an unauthenticated fictional-data demo; set a stable `TRAINING_SECRET` in Vercel for CSRF sessions across instances. Do not enter customer data there.
