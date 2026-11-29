@@ -3,6 +3,9 @@ services:
     build: .
     ports:
       - "${BIND_ADDRESS:-127.0.0.1}:${PORT:-8098}:8080"
+    environment:
+      TRAINING_SETUP_TOKEN: ${TRAINING_SETUP_TOKEN:-}
+      TRAINING_SECRET: ${TRAINING_SECRET:-}
     volumes:
       - training-data:/data
     restart: unless-stopped
