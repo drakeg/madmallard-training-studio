@@ -1,4 +1,4 @@
-import tempfile, unittest
+import tempfile, unittest, io
 from unittest.mock import patch
 from pathlib import Path
 import app
@@ -43,6 +43,25 @@ class Workflow(unittest.TestCase):
             with self.client.session_transaction() as s: token=s['csrf']
             self.assertEqual(self.client.post('/logout',data={'csrf':token}).status_code,302)
             self.assertEqual(self.client.get('/').status_code,302)
+    def test_recordings(self):
+        self.assertEqual(self.post('/recordings',{'recording':(io.BytesIO(b'example'),'../sample.wav')}).status_code,302)
+        self.assertIn(b'sample.wav',self.client.get('/recordings').data)
+        response=self.client.get('/recordings/1')
+        self.assertEqual(response.data,b'example')
+        self.assertIn('attachment',response.headers['Content-Disposition'])
+        self.assertEqual(self.post('/recordings',{'recording':(io.BytesIO(b'bad'),'bad.html')}).status_code,415)
+        self.assertEqual(self.post('/recordings',{'recording':(io.BytesIO(b''),'empty.wav')}).status_code,400)
+        with patch.object(app,'MAX_RECORDING',2):
+            self.assertEqual(self.post('/recordings',{'recording':(io.BytesIO(b'abc'),'large.wav')}).status_code,413)
+        with patch.object(app,'MAX_LIBRARY',7):
+            self.assertEqual(self.post('/recordings',{'recording':(io.BytesIO(b'a'),'extra.wav')}).status_code,413)
+        with patch.dict('os.environ',{'VERCEL':'1'}):
+            self.assertEqual(self.client.get('/recordings').status_code,404)
+            self.assertEqual(self.client.get('/recordings/1').status_code,404)
+            self.assertEqual(self.post('/recordings',{'recording':(io.BytesIO(b'a'),'demo.wav')}).status_code,404)
+        self.client=app.app.test_client()
+        self.assertEqual(self.client.get('/recordings/1').status_code,302)
+        self.assertEqual(self.client.get('/recordings').status_code,302)
     def test_vercel_database_path(self):
         with patch.dict('os.environ', {'VERCEL':'1','TRAINING_DB':'/data/training.sqlite3'}, clear=True):
             self.assertEqual(app.database_path(), '/tmp/training.sqlite3')
