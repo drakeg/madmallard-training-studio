@@ -5,3 +5,5 @@
 - Sprint 3: procedure identity, current revision tracking, printable PDF and rendered Mermaid.
 - Sprint 4: HyperFrames integration, atomic export bundles, video rendering tests.
 - Sprint 5: fictional RV park demo and pilot validation.
+
+- White-label MVP increment (in review): persisted customer names/color, portal labels and approval snapshots. Next: logo assets, preview, consistent PDF/video and portable package.
