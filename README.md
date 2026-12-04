@@ -22,3 +22,6 @@ Set `TRAINING_SETUP_TOKEN` and `TRAINING_SECRET` to independent strong random va
 
 ## Recording library
 Authenticated local owners can upload and download WAV, MP3, M4A, MP4, WebM, OGG and FLAC files. Limits: 50 MiB/file and 500 MiB of stored media total. Files are stored in the persistent SQLite volume and downloaded as attachments; extensions are checked but media contents are not decoded or validated yet. No recording routes are available on Vercel. Transcription, deletion, and larger media support remain planned.
+
+## White-label MVP requirement (planned)
+Customers will configure their identity once and receive consistently branded portal, checklist, diagram, video and portable training package. See WHITE_LABEL.md for acceptance criteria. This is not implemented yet.
