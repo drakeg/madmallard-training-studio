@@ -20,6 +20,7 @@ def db():
     c.execute('CREATE TABLE IF NOT EXISTS brands (id INTEGER PRIMARY KEY, organization TEXT NOT NULL, portal TEXT NOT NULL, primary_color TEXT NOT NULL)')
     c.execute("INSERT OR IGNORE INTO brands VALUES (1,'Mad Mallard','Training Studio','#173d35')")
     c.execute('CREATE TABLE IF NOT EXISTS approval_brands (revision INTEGER PRIMARY KEY, brand INTEGER NOT NULL)')
+    c.commit()
     return c
 
 def demo_mode():
