@@ -62,6 +62,22 @@ class Workflow(unittest.TestCase):
         self.client=app.app.test_client()
         self.assertEqual(self.client.get('/recordings/1').status_code,302)
         self.assertEqual(self.client.get('/recordings').status_code,302)
+    def test_brand_snapshots(self):
+        self.assertEqual(self.post('/branding',{'organization':'Pine Ridge','portal':'Staff Academy','primary_color':'#234d42'}).status_code,302)
+        self.assertIn(b'Staff Academy',self.client.get('/').data)
+        self.assertEqual(self.post('/draft',{'title':'Arrival','steps':'Check reservation'}).status_code,302)
+        self.assertEqual(self.post('/approve/1').status_code,302)
+        before=self.client.get('/export/1/checklist').data
+        self.assertIn(b'Pine Ridge',before)
+        self.assertIn(b'#234d42',self.client.get('/export/1/diagram').data)
+        self.assertEqual(self.post('/branding',{'organization':'New Name','portal':'New Portal','primary_color':'#123456'}).status_code,302)
+        self.post('/approve/1')
+        self.assertEqual(self.client.get('/export/1/checklist').data,before)
+        self.assertEqual(self.post('/branding',{'organization':'Bad','portal':'Bad','primary_color':'#ffffff'}).status_code,400)
+        with patch.dict('os.environ',{'VERCEL':'1'}):
+            self.assertEqual(self.client.get('/branding').status_code,404)
+        self.client=app.app.test_client()
+        self.assertEqual(self.client.get('/branding').status_code,302)
     def test_vercel_database_path(self):
         with patch.dict('os.environ', {'VERCEL':'1','TRAINING_DB':'/data/training.sqlite3'}, clear=True):
             self.assertEqual(app.database_path(), '/tmp/training.sqlite3')

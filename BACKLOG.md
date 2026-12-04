@@ -4,3 +4,5 @@ P1: exceptions and decision graphs; PDF and SVG exports; HyperFrames MP4; synchr
 P2: branding and customer delivery; backup/restore; pricing validation.
 
 P0 hosted production: authenticated access and durable external database; Vercel SQLite is a fictional-data demo only.
+
+P0 white-label: brand profile and snapshot foundation in review; logo, favicon, secondary palette, complete accessible theme, stale output indicators and branded package acceptance remain outstanding.
