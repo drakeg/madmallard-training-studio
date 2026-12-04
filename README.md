@@ -22,3 +22,6 @@ Set `TRAINING_SETUP_TOKEN` and `TRAINING_SECRET` to independent strong random va
 
 ## Recording library
 Authenticated local owners can upload and download WAV, MP3, M4A, MP4, WebM, OGG and FLAC files. Limits: 50 MiB/file and 500 MiB of stored media total. Files are stored in the persistent SQLite volume and downloaded as attachments; extensions are checked but media contents are not decoded or validated yet. No recording routes are available on Vercel. Transcription, deletion, and larger media support remain planned.
+
+## Branding Studio
+Authenticated local owners can set an organization name, portal name and dark primary color at `/branding`. Settings are stored as immutable brand revisions; approval captures the active brand for checklist and Mermaid source exports. Older approvals use the original default brand. Vercel does not expose branding settings. Logo, favicon, secondary colors, PDF/video and portable packages remain planned.
