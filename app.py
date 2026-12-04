@@ -1,4 +1,4 @@
-import os, sqlite3, json, html, secrets, hmac, io
+import os, sqlite3, json, html, secrets, hmac, io, re
 from pathlib import PurePath
 from contextlib import closing
 from werkzeug.security import generate_password_hash, check_password_hash
@@ -17,6 +17,9 @@ def db():
     c.execute('CREATE TABLE IF NOT EXISTS revisions (id INTEGER PRIMARY KEY, title TEXT NOT NULL, steps TEXT NOT NULL, approved INTEGER NOT NULL DEFAULT 0)')
     c.execute('CREATE TABLE IF NOT EXISTS owner (id INTEGER PRIMARY KEY CHECK(id=1), username TEXT NOT NULL, password_hash TEXT NOT NULL)')
     c.execute('CREATE TABLE IF NOT EXISTS recordings (id INTEGER PRIMARY KEY, name TEXT NOT NULL, media BLOB NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)')
+    c.execute('CREATE TABLE IF NOT EXISTS brands (id INTEGER PRIMARY KEY, organization TEXT NOT NULL, portal TEXT NOT NULL, primary_color TEXT NOT NULL)')
+    c.execute("INSERT OR IGNORE INTO brands VALUES (1,'Mad Mallard','Training Studio','#173d35')")
+    c.execute('CREATE TABLE IF NOT EXISTS approval_brands (revision INTEGER PRIMARY KEY, brand INTEGER NOT NULL)')
     return c
 
 def demo_mode():
@@ -29,13 +32,15 @@ def csrf():
 
 @app.context_processor
 def security_context():
-    return {'csrf': csrf}
+    with closing(db()) as c:
+        brand = current_brand(c)
+    return {'csrf': csrf, 'brand': brand}
 
 @app.before_request
 def protect():
-    if request.endpoint in ('recordings', 'recording_download') and demo_mode():
+    if request.endpoint in ('recordings', 'recording_download', 'branding') and demo_mode():
         abort(404)
-    if request.endpoint in ('recordings', 'recording_download') and not session.get('owner'):
+    if request.endpoint in ('recordings', 'recording_download', 'branding') and not session.get('owner'):
         return redirect('/login')
     if request.endpoint == 'recordings' and request.method == 'POST':
         request.max_content_length = 51 * 1024 * 1024
@@ -48,7 +53,7 @@ def protect():
     if not session.get('owner'):
         return redirect('/login')
 
-AUTH = """<!doctype html><html lang="en"><meta charset="utf-8"><title>Owner access</title><h1>{{ heading }}</h1><p>{{ message }}</p><form method="post"><input type="hidden" name="csrf" value="{{ csrf() }}"><label>Username <input name="username" required maxlength="80" autocomplete="username"></label><label>Password <input type="password" name="password" required maxlength="256"></label>{% if setup %}<label>Setup token <input type="password" name="token" required></label>{% endif %}<button>Continue</button></form></html>"""
+AUTH = """<!doctype html><html lang="en"><meta charset="utf-8"><title>{{brand[2]}} | Owner access</title><h1>{{brand[1]}} — {{ heading }}</h1><p>{{ message }}</p><form method="post"><input type="hidden" name="csrf" value="{{ csrf() }}"><label>Username <input name="username" required maxlength="80" autocomplete="username"></label><label>Password <input type="password" name="password" required maxlength="256"></label>{% if setup %}<label>Setup token <input type="password" name="token" required></label>{% endif %}<button>Continue</button></form></html>"""
 
 @app.route('/setup', methods=['GET','POST'])
 def setup():
@@ -89,7 +94,7 @@ def logout():
     session.clear()
     return redirect('/login')
 
-PAGE = """<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Training Studio</title><style>body{font:18px system-ui;max-width:850px;margin:3rem auto;padding:1rem;background:#f6f4ed;color:#173d35}textarea,input{width:100%;font:inherit}button{padding:.7rem}article{border-top:1px solid;padding:1rem 0}</style><h1>Training Studio</h1>{% if demo %}<p role="alert"><strong>Temporary public demo:</strong> use fictional data only. Records are shared and may disappear at any time.</p>{% endif %}{% if not demo %}<form method="post" action="/logout"><input type="hidden" name="csrf" value="{{ csrf() }}"><button>Sign out</button></form>{% endif %}{% if not demo %}<p><a href="/recordings">Recording library</a></p>{% endif %}<p>Draft, approve, and export a consistent procedure.</p><form method="post" action="/draft"><input type="hidden" name="csrf" value="{{ csrf() }}"><label>Procedure title<input name="title" required maxlength="120"></label><label>Steps (one per line; include source timestamps)<textarea name="steps" rows="8" required></textarea></label><button>Save new revision</button></form>{% for id,title,steps,approved in rows %}<article><h2>{{title}} · Revision {{id}}</h2><ol>{% for step in steps %}<li>{{step}}</li>{% endfor %}</ol>{% if approved %}<a href="/export/{{id}}/checklist">Checklist</a> · <a href="/export/{{id}}/diagram">Mermaid source</a>{% else %}<form method="post" action="/approve/{{id}}"><input type="hidden" name="csrf" value="{{ csrf() }}"><button>Approve this revision</button></form>{% endif %}</article>{% endfor %}</html>"""
+PAGE = """<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>{{brand[2]}}</title><style>body{font:18px system-ui;max-width:850px;margin:3rem auto;padding:1rem;background:#f6f4ed;color:{{brand[3]}}}textarea,input{width:100%;font:inherit}button{padding:.7rem}article{border-top:1px solid;padding:1rem 0}</style><h1>{{brand[2]}}</h1><p>{{brand[1]}}</p>{% if demo %}<p role="alert"><strong>Temporary public demo:</strong> use fictional data only. Records are shared and may disappear at any time.</p>{% endif %}{% if not demo %}<form method="post" action="/logout"><input type="hidden" name="csrf" value="{{ csrf() }}"><button>Sign out</button></form>{% endif %}{% if not demo %}<p><a href="/recordings">Recording library</a> · <a href="/branding">Branding Studio</a></p>{% endif %}<p>Draft, approve, and export a consistent procedure.</p><form method="post" action="/draft"><input type="hidden" name="csrf" value="{{ csrf() }}"><label>Procedure title<input name="title" required maxlength="120"></label><label>Steps (one per line; include source timestamps)<textarea name="steps" rows="8" required></textarea></label><button>Save new revision</button></form>{% for id,title,steps,approved in rows %}<article><h2>{{title}} · Revision {{id}}</h2><ol>{% for step in steps %}<li>{{step}}</li>{% endfor %}</ol>{% if approved %}<a href="/export/{{id}}/checklist">Checklist</a> · <a href="/export/{{id}}/diagram">Mermaid source</a>{% else %}<form method="post" action="/approve/{{id}}"><input type="hidden" name="csrf" value="{{ csrf() }}"><button>Approve this revision</button></form>{% endif %}</article>{% endfor %}</html>"""
 @app.get('/')
 def index():
     with db() as c:
@@ -107,21 +112,23 @@ def draft():
 def approve(i):
     with db() as c:
         if not c.execute('UPDATE revisions SET approved=1 WHERE id=?',(i,)).rowcount: abort(404)
+        c.execute('INSERT OR IGNORE INTO approval_brands VALUES (?,?)',(i,current_brand(c)[0]))
     return redirect('/')
 @app.get('/export/<int:i>/<kind>')
 def export(i,kind):
     with db() as c:
         row=c.execute('SELECT title,steps FROM revisions WHERE id=? AND approved=1',(i,)).fetchone()
+        brand=c.execute('SELECT id,organization,portal,primary_color FROM brands WHERE id=COALESCE((SELECT brand FROM approval_brands WHERE revision=?),1)',(i,)).fetchone()
     if not row: abort(404)
     title, raw = row
     steps=json.loads(raw)
     if kind=='checklist':
-        body=f'{title} — revision {i}\n'+'\n'.join('[ ] '+s for s in steps)
+        body=f'{brand[1]} | {brand[2]} — brand revision {brand[0]}\n{title} — revision {i}\n'+'\n'.join('[ ] '+s for s in steps)
     elif kind=='diagram':
         # Mermaid entity escapes prevent labels from introducing syntax.
         def safe(s):
             return ''.join(ch if ch.isalnum() or ch in ' .,:/-' else f'#{ord(ch)};' for ch in s)
-        body=f'%% Revision {i}\nflowchart TD\n'+'\n'.join(f'  S{n}["{safe(s)}"]' for n,s in enumerate(steps))+'\n'+'\n'.join(f'  S{n} --> S{n+1}' for n in range(len(steps)-1))
+        body=f'%% Revision {i}; brand revision {brand[0]}\nflowchart TD\n  Brand["{safe(brand[1])} — {safe(brand[2])}"]\n  Brand --> S0\n  classDef branded fill:{brand[3]},color:#ffffff,stroke:{brand[3]};\n  class Brand branded;\n'+'\n'.join(f'  S{n}["{safe(s)}"]' for n,s in enumerate(steps))+'\n'+'\n'.join(f'  S{n} --> S{n+1}' for n in range(len(steps)-1))
     else: abort(404)
     return Response(body,mimetype='text/plain',headers={'Content-Disposition':f'attachment; filename=revision-{i}-{kind}.txt'})
 @app.get('/health')
@@ -129,7 +136,7 @@ def health():
     with db() as c: c.execute('SELECT 1')
     return {'status':'ok'}
 
-RECORDINGS = """<!doctype html><html lang="en"><meta charset="utf-8"><title>Recording library</title><h1>Recording library</h1><p><a href="/">Back to procedures</a></p><p>Local recordings only. Maximum 50 MiB per file. Transcription is not yet available.</p><form method="post" enctype="multipart/form-data"><input type="hidden" name="csrf" value="{{ csrf() }}"><label>Audio or video <input type="file" name="recording" accept=".wav,.mp3,.m4a,.mp4,.webm,.ogg,.flac" required></label><button>Upload recording</button></form><ul>{% for id,name,size,created in rows %}<li><a href="/recordings/{{id}}">{{name}}</a> ({{size}} bytes) — {{created}} UTC</li>{% endfor %}</ul></html>"""
+RECORDINGS = """<!doctype html><html lang="en"><meta charset="utf-8"><title>{{brand[2]}} | Recordings</title><h1>{{brand[1]}} — Recording library</h1><p><a href="/">Back to procedures</a></p><p>Local recordings only. Maximum 50 MiB per file. Transcription is not yet available.</p><form method="post" enctype="multipart/form-data"><input type="hidden" name="csrf" value="{{ csrf() }}"><label>Audio or video <input type="file" name="recording" accept=".wav,.mp3,.m4a,.mp4,.webm,.ogg,.flac" required></label><button>Upload recording</button></form><ul>{% for id,name,size,created in rows %}<li><a href="/recordings/{{id}}">{{name}}</a> ({{size}} bytes) — {{created}} UTC</li>{% endfor %}</ul></html>"""
 MAX_RECORDING = 50 * 1024 * 1024
 MAX_LIBRARY = 500 * 1024 * 1024
 
@@ -163,3 +170,23 @@ def recording_download(i):
     response.headers['X-Content-Type-Options']='nosniff'
     response.headers['Cache-Control']='no-store'
     return response
+
+def current_brand(c):
+    return c.execute('SELECT id,organization,portal,primary_color FROM brands ORDER BY id DESC LIMIT 1').fetchone()
+
+BRANDING = """<!doctype html><html lang="en"><meta charset="utf-8"><title>Branding Studio</title><h1>Branding Studio</h1><p><a href="/">Back to dashboard</a></p><p>Brand revision {{brand[0]}}. Existing approved exports retain their original brand.</p><form method="post"><input type="hidden" name="csrf" value="{{csrf()}}"><p><label>Organization <input name="organization" maxlength="100" required value="{{brand[1]}}"></label></p><p><label>Portal name <input name="portal" maxlength="100" required value="{{brand[2]}}"></label></p><p><label>Primary color <input type="color" name="primary_color" value="{{brand[3]}}"></label></p><button>Save brand revision</button></form><h2 style="color:{{brand[3]}}">{{brand[2]}}</h2><p>{{brand[1]}}</p></html>"""
+
+@app.route('/branding', methods=['GET','POST'])
+def branding():
+    if request.method == 'POST':
+        org=request.form.get('organization','').strip()
+        portal=request.form.get('portal','').strip()
+        color=request.form.get('primary_color','').lower()
+        if not all(1<=len(v)<=100 and v.isprintable() for v in (org,portal)) or not re.fullmatch(r'#[0-9a-f]{6}',color): abort(400)
+        channels=[int(color[n:n+2],16)/255 for n in (1,3,5)]
+        luminance=sum(w*(v/12.92 if v<=0.04045 else ((v+0.055)/1.055)**2.4) for w,v in zip((0.2126,0.7152,0.0722),channels))
+        if 1.05/(luminance+0.05)<4.5 or (0.91+0.05)/(luminance+0.05)<4.5: abort(400,'Choose a darker color for readable text.')
+        with closing(db()) as c, c:
+            c.execute('INSERT INTO brands(organization,portal,primary_color) VALUES (?,?,?)',(org,portal,color))
+        return redirect('/branding')
+    return render_template_string(BRANDING)
