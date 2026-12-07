@@ -78,6 +78,15 @@ class Workflow(unittest.TestCase):
             self.assertEqual(self.client.get('/branding').status_code,404)
         self.client=app.app.test_client()
         self.assertEqual(self.client.get('/branding').status_code,302)
+    def test_transcription(self):
+        self.post('/recordings',{'recording':(io.BytesIO(b'example'),'sample.wav')})
+        with patch.object(app,'transcribe',return_value='1\n00:00:00,000 --> 00:00:01,000\nCheck reservation') as adapter:
+            self.assertEqual(self.post('/recordings/1/transcript').status_code,302)
+            self.assertIn(b'Check reservation',self.client.get('/recordings/1/transcript').data)
+            self.post('/recordings/1/transcript')
+            adapter.assert_called_once_with(b'example')
+        with patch.dict('os.environ',{'VERCEL':'1'}):
+            self.assertEqual(self.client.get('/recordings/1/transcript').status_code,404)
     def test_vercel_database_path(self):
         with patch.dict('os.environ', {'VERCEL':'1','TRAINING_DB':'/data/training.sqlite3'}, clear=True):
             self.assertEqual(app.database_path(), '/tmp/training.sqlite3')

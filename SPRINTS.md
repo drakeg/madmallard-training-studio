@@ -7,3 +7,5 @@
 - Sprint 5: end-to-end white-label acceptance gate; fictional RV park demo and pilot validation.
 
 - White-label MVP increment (in review): persisted customer names/color, portal labels and approval snapshots. Next: logo assets, preview, consistent PDF/video and portable package.
+
+- Local transcription increment (in review): host FFmpeg/whisper CLI adapter, timestamped SRT persistence and authenticated UI. Next: Docker worker, queue, real-model validation and source-linked drafting.

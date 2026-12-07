@@ -9,3 +9,5 @@ P0 release gate: branded portal, checklist/PDF, decision diagram, video and port
 
 
 P0 white-label: brand profile and snapshot foundation in review; logo, favicon, secondary palette, complete accessible theme, stale output indicators and branded package acceptance remain outstanding.
+
+P0 transcription: container toolchain and model provisioning, durable background queue, real-media end-to-end tests, media isolation and resource quotas.

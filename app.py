@@ -1,5 +1,7 @@
 import os, sqlite3, json, html, secrets, hmac, io, re
 from pathlib import PurePath
+import subprocess
+from transcription import transcribe
 from contextlib import closing
 from werkzeug.security import generate_password_hash, check_password_hash
 from flask import Flask, request, redirect, abort, render_template_string, Response, session, send_file
@@ -20,6 +22,7 @@ def db():
     c.execute('CREATE TABLE IF NOT EXISTS brands (id INTEGER PRIMARY KEY, organization TEXT NOT NULL, portal TEXT NOT NULL, primary_color TEXT NOT NULL)')
     c.execute("INSERT OR IGNORE INTO brands VALUES (1,'Mad Mallard','Training Studio','#173d35')")
     c.execute('CREATE TABLE IF NOT EXISTS approval_brands (revision INTEGER PRIMARY KEY, brand INTEGER NOT NULL)')
+    c.execute('CREATE TABLE IF NOT EXISTS transcripts (recording INTEGER PRIMARY KEY, body TEXT NOT NULL)')
     c.commit()
     return c
 
@@ -39,9 +42,9 @@ def security_context():
 
 @app.before_request
 def protect():
-    if request.endpoint in ('recordings', 'recording_download', 'branding') and demo_mode():
+    if request.endpoint in ('recordings', 'recording_download', 'branding', 'recording_transcript') and demo_mode():
         abort(404)
-    if request.endpoint in ('recordings', 'recording_download', 'branding') and not session.get('owner'):
+    if request.endpoint in ('recordings', 'recording_download', 'branding', 'recording_transcript') and not session.get('owner'):
         return redirect('/login')
     if request.endpoint == 'recordings' and request.method == 'POST':
         request.max_content_length = 51 * 1024 * 1024
@@ -59,7 +62,7 @@ AUTH = """<!doctype html><html lang="en"><meta charset="utf-8"><title>{{brand[2]
 @app.route('/setup', methods=['GET','POST'])
 def setup():
     if demo_mode(): abort(404)
-    with db() as c:
+    with closing(db()) as c, c:
         if c.execute('SELECT 1 FROM owner').fetchone(): return redirect('/login')
     token = os.getenv('TRAINING_SETUP_TOKEN')
     if not token: return 'Set TRAINING_SETUP_TOKEN before owner registration.', 503
@@ -69,7 +72,7 @@ def setup():
         password = request.form.get('password','')
         if not 1 <= len(username) <= 80 or not 12 <= len(password) <= 256: abort(400)
         try:
-            with db() as c:
+            with closing(db()) as c, c:
                 c.execute('INSERT INTO owner VALUES (1,?,?)',(username,generate_password_hash(password)))
         except sqlite3.IntegrityError:
             return redirect('/login')
@@ -79,7 +82,7 @@ def setup():
 @app.route('/login', methods=['GET','POST'])
 def login():
     if demo_mode(): return redirect('/')
-    with db() as c:
+    with closing(db()) as c, c:
         owner = c.execute('SELECT username,password_hash FROM owner WHERE id=1').fetchone()
     if not owner: return redirect('/setup')
     if request.method == 'POST':
@@ -98,7 +101,7 @@ def logout():
 PAGE = """<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>{{brand[2]}}</title><style>body{font:18px system-ui;max-width:850px;margin:3rem auto;padding:1rem;background:#f6f4ed;color:{{brand[3]}}}textarea,input{width:100%;font:inherit}button{padding:.7rem}article{border-top:1px solid;padding:1rem 0}</style><h1>{{brand[2]}}</h1><p>{{brand[1]}}</p>{% if demo %}<p role="alert"><strong>Temporary public demo:</strong> use fictional data only. Records are shared and may disappear at any time.</p>{% endif %}{% if not demo %}<form method="post" action="/logout"><input type="hidden" name="csrf" value="{{ csrf() }}"><button>Sign out</button></form>{% endif %}{% if not demo %}<p><a href="/recordings">Recording library</a> · <a href="/branding">Branding Studio</a></p>{% endif %}<p>Draft, approve, and export a consistent procedure.</p><form method="post" action="/draft"><input type="hidden" name="csrf" value="{{ csrf() }}"><label>Procedure title<input name="title" required maxlength="120"></label><label>Steps (one per line; include source timestamps)<textarea name="steps" rows="8" required></textarea></label><button>Save new revision</button></form>{% for id,title,steps,approved in rows %}<article><h2>{{title}} · Revision {{id}}</h2><ol>{% for step in steps %}<li>{{step}}</li>{% endfor %}</ol>{% if approved %}<a href="/export/{{id}}/checklist">Checklist</a> · <a href="/export/{{id}}/diagram">Mermaid source</a>{% else %}<form method="post" action="/approve/{{id}}"><input type="hidden" name="csrf" value="{{ csrf() }}"><button>Approve this revision</button></form>{% endif %}</article>{% endfor %}</html>"""
 @app.get('/')
 def index():
-    with db() as c:
+    with closing(db()) as c, c:
         rows = [(i,t,json.loads(s),a) for i,t,s,a in c.execute('SELECT * FROM revisions ORDER BY id DESC')]
     return render_template_string(PAGE, rows=rows, demo=os.getenv('VERCEL') == '1')
 @app.post('/draft')
@@ -106,18 +109,18 @@ def draft():
     title = request.form.get('title','').strip()
     steps = [s.strip() for s in request.form.get('steps','').splitlines() if s.strip()]
     if not title or len(title)>120 or not 1<=len(steps)<=15 or any(len(s)>500 for s in steps): abort(400)
-    with db() as c:
+    with closing(db()) as c, c:
         c.execute('INSERT INTO revisions(title,steps) VALUES (?,?)',(title,json.dumps(steps)))
     return redirect('/')
 @app.post('/approve/<int:i>')
 def approve(i):
-    with db() as c:
+    with closing(db()) as c, c:
         if not c.execute('UPDATE revisions SET approved=1 WHERE id=?',(i,)).rowcount: abort(404)
         c.execute('INSERT OR IGNORE INTO approval_brands VALUES (?,?)',(i,current_brand(c)[0]))
     return redirect('/')
 @app.get('/export/<int:i>/<kind>')
 def export(i,kind):
-    with db() as c:
+    with closing(db()) as c, c:
         row=c.execute('SELECT title,steps FROM revisions WHERE id=? AND approved=1',(i,)).fetchone()
         brand=c.execute('SELECT id,organization,portal,primary_color FROM brands WHERE id=COALESCE((SELECT brand FROM approval_brands WHERE revision=?),1)',(i,)).fetchone()
     if not row: abort(404)
@@ -134,10 +137,10 @@ def export(i,kind):
     return Response(body,mimetype='text/plain',headers={'Content-Disposition':f'attachment; filename=revision-{i}-{kind}.txt'})
 @app.get('/health')
 def health():
-    with db() as c: c.execute('SELECT 1')
+    with closing(db()) as c, c: c.execute('SELECT 1')
     return {'status':'ok'}
 
-RECORDINGS = """<!doctype html><html lang="en"><meta charset="utf-8"><title>{{brand[2]}} | Recordings</title><h1>{{brand[1]}} — Recording library</h1><p><a href="/">Back to procedures</a></p><p>Local recordings only. Maximum 50 MiB per file. Transcription is not yet available.</p><form method="post" enctype="multipart/form-data"><input type="hidden" name="csrf" value="{{ csrf() }}"><label>Audio or video <input type="file" name="recording" accept=".wav,.mp3,.m4a,.mp4,.webm,.ogg,.flac" required></label><button>Upload recording</button></form><ul>{% for id,name,size,created in rows %}<li><a href="/recordings/{{id}}">{{name}}</a> ({{size}} bytes) — {{created}} UTC</li>{% endfor %}</ul></html>"""
+RECORDINGS = """<!doctype html><html lang="en"><meta charset="utf-8"><title>{{brand[2]}} | Recordings</title><h1>{{brand[1]}} — Recording library</h1><p><a href="/">Back to procedures</a></p><p>Local recordings only. Maximum 50 MiB per file. Local transcription requires a configured Whisper model.</p><form method="post" enctype="multipart/form-data"><input type="hidden" name="csrf" value="{{ csrf() }}"><label>Audio or video <input type="file" name="recording" accept=".wav,.mp3,.m4a,.mp4,.webm,.ogg,.flac" required></label><button>Upload recording</button></form><ul>{% for id,name,size,created in rows %}<li><a href="/recordings/{{id}}">{{name}}</a> ({{size}} bytes) — {{created}} UTC · <a href="/recordings/{{id}}/transcript">Transcript</a></li>{% endfor %}</ul></html>"""
 MAX_RECORDING = 50 * 1024 * 1024
 MAX_LIBRARY = 500 * 1024 * 1024
 
@@ -191,3 +194,25 @@ def branding():
             c.execute('INSERT INTO brands(organization,portal,primary_color) VALUES (?,?,?)',(org,portal,color))
         return redirect('/branding')
     return render_template_string(BRANDING)
+
+
+@app.route('/recordings/<int:i>/transcript', methods=['GET','POST'])
+def recording_transcript(i):
+    with closing(db()) as c:
+        row=c.execute('SELECT name FROM recordings WHERE id=?',(i,)).fetchone()
+        saved=c.execute('SELECT body FROM transcripts WHERE recording=?',(i,)).fetchone()
+    if not row: abort(404)
+    error=None
+    if request.method=='POST' and not saved:
+        with closing(db()) as c:
+            media=c.execute('SELECT media FROM recordings WHERE id=?',(i,)).fetchone()[0]
+        try:
+            body=transcribe(media)
+            with closing(db()) as c, c:
+                c.execute('INSERT OR IGNORE INTO transcripts VALUES (?,?)',(i,body))
+            return redirect(request.path)
+        except ValueError as exc:
+            error=str(exc)
+        except (OSError, subprocess.SubprocessError):
+            error='Transcription failed. Check local tools, model and media format.'
+    return render_template_string("""<!doctype html><html lang="en"><meta charset="utf-8"><title>Transcript</title><h1>{{brand[1]}} — {{name}}</h1><a href="/recordings">Recordings</a>{% if error %}<p role="alert">{{error}}</p>{% endif %}{% if saved %}<pre style="white-space:pre-wrap">{{saved[0]}}</pre>{% else %}<form method="post"><input type="hidden" name="csrf" value="{{csrf()}}"><button>Transcribe locally</button></form><p>Processing may take several minutes. Keep this page open.</p>{% endif %}</html>""",name=row[0],saved=saved,error=error), 422 if error else 200
