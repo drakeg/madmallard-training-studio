@@ -28,3 +28,6 @@ Customers will configure their identity once and receive consistently branded po
 
 ## Branding Studio
 Authenticated local owners can set an organization name, portal name and dark primary color at `/branding`. Settings are stored as immutable brand revisions; approval captures the active brand for checklist and Mermaid source exports. Older approvals use the original default brand. Vercel does not expose branding settings. Logo, favicon, secondary colors, PDF/video and portable packages remain planned.
+
+## Local transcription (host installation)
+Install FFmpeg and whisper.cpp CLI using your platform package manager. Set `WHISPER_MODEL` to the absolute path of a compatible local model; optional `FFMPEG_BIN` and `WHISPER_BIN` override executable names. Start the authenticated app using `waitress-serve --listen=127.0.0.1:8098 app:app` after installing requirements. Open a recording and choose Transcript. The adapter extracts mono PCM audio, limits duration to 20 minutes and stores timestamped SRT text. This first integration is synchronous and CPU-only. Docker needs separately installed transcription tools and mounted model before transcription works; Vercel transcription is disabled. No automatic model downloads.
