@@ -1,5 +1,5 @@
 # Mad Mallard Training Studio
-[![Python](https://img.shields.io/badge/Python-3.13-blue?logo=python)](https://python.org/) [![Flask](https://img.shields.io/badge/Flask-web-black?logo=flask)](https://flask.palletsprojects.com/) [![SQLite](https://img.shields.io/badge/SQLite-storage-blue?logo=sqlite)](https://sqlite.org/) [![Docker](https://img.shields.io/badge/Docker-Compose-blue?logo=docker)](https://docs.docker.com/compose/)
+[![Python](https://img.shields.io/badge/Python-3.15-blue?logo=python)](https://python.org/) [![Flask](https://img.shields.io/badge/Flask-web-black?logo=flask)](https://flask.palletsprojects.com/) [![SQLite](https://img.shields.io/badge/SQLite-storage-blue?logo=sqlite)](https://sqlite.org/) [![Docker](https://img.shields.io/badge/Docker-Compose-blue?logo=docker)](https://docs.docker.com/compose/)
 
 [![CI](https://github.com/drakeg/madmallard-training-studio/actions/workflows/ci.yml/badge.svg)](https://github.com/drakeg/madmallard-training-studio/actions/workflows/ci.yml) [![License](https://img.shields.io/github/license/drakeg/madmallard-training-studio)](LICENSE) [![Issues](https://img.shields.io/github/issues/drakeg/madmallard-training-studio)](https://github.com/drakeg/madmallard-training-studio/issues) [![PRs](https://img.shields.io/github/issues-pr/drakeg/madmallard-training-studio)](https://github.com/drakeg/madmallard-training-studio/pulls)
 
@@ -24,4 +24,7 @@ Set `TRAINING_SETUP_TOKEN` and `TRAINING_SECRET` to independent strong random va
 Authenticated local owners can upload and download WAV, MP3, M4A, MP4, WebM, OGG and FLAC files. Limits: 50 MiB/file and 500 MiB of stored media total. Files are stored in the persistent SQLite volume and downloaded as attachments; extensions are checked but media contents are not decoded or validated yet. No recording routes are available on Vercel. Transcription, deletion, and larger media support remain planned.
 
 ## White-label MVP requirement (planned)
-Customers will configure their identity once and receive consistently branded portal, checklist, diagram, video and portable training package. See WHITE_LABEL.md for acceptance criteria. This is not implemented yet.
+Customers will configure their identity once and receive consistently branded portal, checklist, diagram, video and portable training package. See WHITE_LABEL.md for acceptance criteria. The full package is not implemented yet.
+
+## Branding Studio
+Authenticated local owners can set an organization name, portal name and dark primary color at `/branding`. Settings are stored as immutable brand revisions; approval captures the active brand for checklist and Mermaid source exports. Older approvals use the original default brand. Vercel does not expose branding settings. Logo, favicon, secondary colors, PDF/video and portable packages remain planned.
