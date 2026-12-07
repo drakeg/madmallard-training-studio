@@ -1,7 +1,5 @@
 import os, sqlite3, json, html, secrets, hmac, io, re
 from pathlib import PurePath
-import subprocess
-from transcription import transcribe
 from contextlib import closing
 from werkzeug.security import generate_password_hash, check_password_hash
 from flask import Flask, request, redirect, abort, render_template_string, Response, session, send_file
@@ -23,6 +21,7 @@ def db():
     c.execute("INSERT OR IGNORE INTO brands VALUES (1,'Mad Mallard','Training Studio','#173d35')")
     c.execute('CREATE TABLE IF NOT EXISTS approval_brands (revision INTEGER PRIMARY KEY, brand INTEGER NOT NULL)')
     c.execute('CREATE TABLE IF NOT EXISTS transcripts (recording INTEGER PRIMARY KEY, body TEXT NOT NULL)')
+    c.execute("CREATE TABLE IF NOT EXISTS transcription_jobs (recording INTEGER PRIMARY KEY, status TEXT NOT NULL, error TEXT, token TEXT, lease_until INTEGER)")
     c.commit()
     return c
 
@@ -202,17 +201,10 @@ def recording_transcript(i):
         row=c.execute('SELECT name FROM recordings WHERE id=?',(i,)).fetchone()
         saved=c.execute('SELECT body FROM transcripts WHERE recording=?',(i,)).fetchone()
     if not row: abort(404)
-    error=None
     if request.method=='POST' and not saved:
-        with closing(db()) as c:
-            media=c.execute('SELECT media FROM recordings WHERE id=?',(i,)).fetchone()[0]
-        try:
-            body=transcribe(media)
-            with closing(db()) as c, c:
-                c.execute('INSERT OR IGNORE INTO transcripts VALUES (?,?)',(i,body))
-            return redirect(request.path)
-        except ValueError as exc:
-            error=str(exc)
-        except (OSError, subprocess.SubprocessError):
-            error='Transcription failed. Check local tools, model and media format.'
-    return render_template_string("""<!doctype html><html lang="en"><meta charset="utf-8"><title>Transcript</title><h1>{{brand[1]}} — {{name}}</h1><a href="/recordings">Recordings</a>{% if error %}<p role="alert">{{error}}</p>{% endif %}{% if saved %}<pre style="white-space:pre-wrap">{{saved[0]}}</pre>{% else %}<form method="post"><input type="hidden" name="csrf" value="{{csrf()}}"><button>Transcribe locally</button></form><p>Processing may take several minutes. Keep this page open.</p>{% endif %}</html>""",name=row[0],saved=saved,error=error), 422 if error else 200
+        with closing(db()) as c, c:
+            c.execute("INSERT INTO transcription_jobs(recording,status) VALUES (?, 'queued') ON CONFLICT(recording) DO UPDATE SET status='queued',error=NULL,token=NULL,lease_until=NULL WHERE status='failed'",(i,))
+        return redirect(request.path)
+    with closing(db()) as c:
+        job=c.execute('SELECT status,error FROM transcription_jobs WHERE recording=?',(i,)).fetchone()
+    return render_template_string("""<!doctype html><html lang="en"><meta charset="utf-8"><title>Transcript</title>{% if job and job[0] in ('queued','running') and not saved %}<meta http-equiv="refresh" content="5">{% endif %}<h1>{{brand[1]}} — {{name}}</h1><a href="/recordings">Recordings</a>{% if saved %}<p>Complete</p><pre style="white-space:pre-wrap">{{saved[0]}}</pre>{% else %}{% if job %}<p role="status">{{job[0]|capitalize}}</p>{% if job[1] %}<p role="alert">{{job[1]}}</p>{% endif %}{% endif %}{% if not job or job[0]=='failed' %}<form method="post"><input type="hidden" name="csrf" value="{{csrf()}}"><button>{{'Retry transcription' if job else 'Transcribe locally'}}</button></form>{% else %}<p>You can leave this page. Processing requires the local worker.</p>{% endif %}{% endif %}</html>""",name=row[0],saved=saved,job=job)
