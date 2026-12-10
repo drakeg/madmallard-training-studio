@@ -1,6 +1,8 @@
 services:
   studio:
-    build: .
+    build:
+      context: .
+      target: web
     ports:
       - "${BIND_ADDRESS:-127.0.0.1}:${PORT:-8098}:8080"
     environment:
@@ -8,6 +10,17 @@ services:
       TRAINING_SECRET: ${TRAINING_SECRET:-}
     volumes:
       - training-data:/data
+    restart: unless-stopped
+  worker:
+    profiles: [transcription]
+    build:
+      context: .
+      target: worker
+    environment:
+      WHISPER_MODEL: /models/${WHISPER_MODEL_FILE:-ggml-base.en.bin}
+    volumes:
+      - training-data:/data
+      - ${WHISPER_MODELS_DIR:-./models}:/models:ro
     restart: unless-stopped
 volumes:
   training-data:

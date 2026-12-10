@@ -2,6 +2,7 @@ import tempfile, unittest, io
 from unittest.mock import patch
 from pathlib import Path
 import app
+import worker
 class Workflow(unittest.TestCase):
     def setUp(self):
         self.tmp=tempfile.TemporaryDirectory()
@@ -80,13 +81,29 @@ class Workflow(unittest.TestCase):
         self.assertEqual(self.client.get('/branding').status_code,302)
     def test_transcription(self):
         self.post('/recordings',{'recording':(io.BytesIO(b'example'),'sample.wav')})
-        with patch.object(app,'transcribe',return_value='1\n00:00:00,000 --> 00:00:01,000\nCheck reservation') as adapter:
-            self.assertEqual(self.post('/recordings/1/transcript').status_code,302)
-            self.assertIn(b'Check reservation',self.client.get('/recordings/1/transcript').data)
-            self.post('/recordings/1/transcript')
-            adapter.assert_called_once_with(b'example')
+        self.assertEqual(self.post('/recordings/1/transcript').status_code,302)
+        self.assertIn(b'Queued',self.client.get('/recordings/1/transcript').data)
+        self.post('/recordings/1/transcript')
+        self.assertTrue(worker.run_one(lambda media: 'Check reservation'))
+        self.assertFalse(worker.run_one())
+        self.assertIn(b'Check reservation',self.client.get('/recordings/1/transcript').data)
         with patch.dict('os.environ',{'VERCEL':'1'}):
             self.assertEqual(self.client.get('/recordings/1/transcript').status_code,404)
+    def test_transcription_retry_and_expired_lease(self):
+        self.post('/recordings',{'recording':(io.BytesIO(b'example'),'sample.wav')})
+        self.post('/recordings/1/transcript')
+        def fail(media):
+            raise ValueError('Missing model')
+        self.assertTrue(worker.run_one(fail))
+        self.assertIn(b'Missing model',self.client.get('/recordings/1/transcript').data)
+        self.post('/recordings/1/transcript')
+        with app.closing(app.db()) as c, c:
+            c.execute("UPDATE transcription_jobs SET status='running',lease_until=0 WHERE recording=1")
+        self.assertFalse(worker.run_one())
+        self.assertIn(b'Worker interrupted',self.client.get('/recordings/1/transcript').data)
+        self.post('/recordings/1/transcript')
+        self.assertTrue(worker.run_one(lambda media: 'Recovered transcript'))
+        self.assertIn(b'Recovered transcript',self.client.get('/recordings/1/transcript').data)
     def test_vercel_database_path(self):
         with patch.dict('os.environ', {'VERCEL':'1','TRAINING_DB':'/data/training.sqlite3'}, clear=True):
             self.assertEqual(app.database_path(), '/tmp/training.sqlite3')

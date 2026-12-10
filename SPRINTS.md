@@ -9,3 +9,5 @@
 - White-label MVP increment (in review): persisted customer names/color, portal labels and approval snapshots. Next: logo assets, preview, consistent PDF/video and portable package.
 
 - Local transcription increment (in review): host FFmpeg/whisper CLI adapter, timestamped SRT persistence and authenticated UI. Next: Docker worker, queue, real-model validation and source-linked drafting.
+
+- Worker increment (in review): durable queue, retry/status UI and optional Docker transcription profile.
