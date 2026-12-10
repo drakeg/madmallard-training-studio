@@ -12,4 +12,6 @@
 
 - Worker increment (merged): durable queue, retry/status UI and optional Docker transcription profile.
 
-- Sprint 2 source-linked editor (in review): select timestamped cues, edit instructions, retain original source and require approval. Next: structured AI drafting adapter and exception handling.
+- Sprint 2 source-linked editor (merged): select timestamped cues, edit instructions, retain original source and require approval. Next: structured AI drafting adapter and exception handling.
+
+- Procedure revision lifecycle (in review): stable identity, parent links, corrections, latest-only approval and preserved historical exports.

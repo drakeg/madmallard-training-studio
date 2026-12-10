@@ -120,6 +120,31 @@ class Workflow(unittest.TestCase):
         self.assertIn(b'00:00:01,000 - 00:00:03,000',body)
         with patch.dict('os.environ',{'VERCEL':'1'}):
             self.assertEqual(self.client.get('/recordings/1/draft').status_code,404)
+    def test_revision_history(self):
+        self.post('/draft',{'title':'Arrival','steps':'Check reservation'})
+        self.post('/approve/1')
+        original=self.client.get('/export/1/checklist').data
+        self.assertEqual(self.client.get('/revisions/1/edit').status_code,200)
+        self.assertEqual(self.post('/revisions/1/edit',{'title':'Arrival','step':'Check booking'}).status_code,302)
+        self.assertEqual(self.client.get('/export/2/checklist').status_code,404)
+        self.assertEqual(self.post('/revisions/1/edit',{'title':'Arrival','step':'Stale change'}).status_code,409)
+        self.assertEqual(self.post('/revisions/2/edit',{'title':'Arrival','step':'Verify booking'}).status_code,302)
+        self.assertEqual(self.post('/approve/2').status_code,409)
+        self.assertEqual(self.post('/approve/3').status_code,302)
+        self.assertIn(b'Historical approved',self.client.get('/').data)
+        self.assertIn(b'Current approved',self.client.get('/').data)
+        self.assertEqual(self.client.get('/export/1/checklist').data,original)
+        self.assertIn(b'Verify booking',self.client.get('/export/3/checklist').data)
+        self.assertEqual(self.post('/revisions/3/edit',{'title':'Arrival','step':['One','Two']}).status_code,400)
+    def test_source_revision_history(self):
+        self.post('/recordings',{'recording':(io.BytesIO(b'example'),'sample.wav')})
+        self.post('/recordings/1/transcript')
+        worker.run_one(lambda media:'1\n00:00:01,000 --> 00:00:03,000\nCheck booking')
+        self.post('/recordings/1/draft',{'title':'Arrival','cue':'0','step_0':'Check booking'})
+        self.assertIn(b'00:00:01,000',self.client.get('/revisions/1/edit').data)
+        self.assertEqual(self.post('/revisions/1/edit',{'title':'Arrival','step':'Verify reservation'}).status_code,302)
+        self.post('/approve/2')
+        self.assertIn(b'00:00:01,000 - 00:00:03,000',self.client.get('/export/2/checklist').data)
     def test_vercel_database_path(self):
         with patch.dict('os.environ', {'VERCEL':'1','TRAINING_DB':'/data/training.sqlite3'}, clear=True):
             self.assertEqual(app.database_path(), '/tmp/training.sqlite3')

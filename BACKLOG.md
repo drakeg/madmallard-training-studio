@@ -14,4 +14,6 @@ P0 transcription: container toolchain and model provisioning, durable background
 
 Worker increment merged: queue and container toolchain; remaining real-model validation, resource isolation and source-linked drafting.
 
-P0 source-linked drafting editor in review; AI-assisted synthesis, decision/exception editing, full revision lifecycle and real-model validation remain open.
+P0 source-linked drafting editor merged; AI-assisted synthesis, decision/exception editing, full revision lifecycle and real-model validation remain open.
+
+Revision lifecycle in review: fixed-order corrections, parent history and current approval. Remaining: add/remove/reorder with source remapping, AI synthesis and decision branches.

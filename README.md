@@ -37,3 +37,6 @@ Place a compatible Whisper model in the configured `WHISPER_MODELS_DIR` (default
 
 ## Source-linked procedure drafts
 Open a completed recording transcript and choose Create procedure from transcript. Select up to 15 timestamped cues, rewrite the suggested verbatim text as instructions, and save an unapproved revision. Approved checklist exports include source recording and per-step timestamp ranges. The original cue text is stored with the revision. This is an extractive editor, not AI inference; decisions, exception handling and AI drafting remain planned.
+
+## Procedure revision history
+Choose Create corrected revision on the latest version of a procedure. The saved correction is an unapproved child revision, preserving original step order and source references. Only the latest draft may be approved. The dashboard distinguishes current approved, historical approved, pending and superseded drafts; previous approved exports remain accessible and unchanged. Existing standalone revisions migrate to independent procedure histories. Adding, removing and reordering steps in existing revisions remains planned.
