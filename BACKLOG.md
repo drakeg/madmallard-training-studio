@@ -16,4 +16,6 @@ Worker increment merged: queue and container toolchain; remaining real-model val
 
 P0 source-linked drafting editor merged; AI-assisted synthesis, decision/exception editing, full revision lifecycle and real-model validation remain open.
 
-Revision lifecycle in review: fixed-order corrections, parent history and current approval. Remaining: add/remove/reorder with source remapping, AI synthesis and decision branches.
+Revision lifecycle merged: fixed-order corrections, parent history and current approval. Remaining: add/remove/reorder with source remapping, AI synthesis and decision branches.
+
+P0 AI drafting: local Ollama adapter in review; test real model, asynchronous inference, multi-cue source associations and decision/exception editing.

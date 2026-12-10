@@ -145,6 +145,27 @@ class Workflow(unittest.TestCase):
         self.assertEqual(self.post('/revisions/1/edit',{'title':'Arrival','step':'Verify reservation'}).status_code,302)
         self.post('/approve/2')
         self.assertIn(b'00:00:01,000 - 00:00:03,000',self.client.get('/export/2/checklist').data)
+    def test_ai_drafting_review(self):
+        from ai_drafting import validate
+        for invalid in [{'steps':[{'cue':True,'instruction':'Bad'}]}, {'steps':[{'cue':9,'instruction':'Bad'}]}, {'steps':[{'cue':0,'instruction':'A'},{'cue':0,'instruction':'B'}]}, {'steps':[]}]:
+            with self.assertRaises(ValueError): validate(invalid,1)
+        self.assertEqual(validate({'steps':[{'cue':0,'instruction':' Verify booking '}]},1),{0:'Verify booking'})
+        self.post('/recordings',{'recording':(io.BytesIO(b'example'),'sample.wav')})
+        self.post('/recordings/1/transcript')
+        worker.run_one(lambda media:'1\n00:00:01,000 --> 00:00:03,000\nCheck booking')
+        self.assertEqual(self.post('/settings/ai',{'model':'local-model:latest'}).status_code,302)
+        with patch.object(app,'suggest',return_value={0:'Verify booking'}) as provider:
+            response=self.post('/recordings/1/draft',{'action':'suggest'})
+            self.assertIn(b'Verify booking',response.data)
+            provider.assert_called_once()
+        with app.closing(app.db()) as c:
+            self.assertEqual(c.execute('SELECT COUNT(*) FROM revisions').fetchone()[0],0)
+        self.post('/recordings/1/draft',{'title':'Arrival','cue':'0','step_0':'Verify booking manually'})
+        self.assertEqual(self.client.get('/export/1/checklist').status_code,404)
+        with patch.object(app,'suggest',side_effect=ValueError('Provider unavailable')):
+            self.assertIn(b'Provider unavailable',self.post('/recordings/1/draft',{'action':'suggest'}).data)
+        with patch.dict('os.environ',{'VERCEL':'1'}):
+            self.assertEqual(self.client.get('/settings/ai').status_code,404)
     def test_vercel_database_path(self):
         with patch.dict('os.environ', {'VERCEL':'1','TRAINING_DB':'/data/training.sqlite3'}, clear=True):
             self.assertEqual(app.database_path(), '/tmp/training.sqlite3')
