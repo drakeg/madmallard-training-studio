@@ -6,8 +6,10 @@
 - Sprint 4: branded video and portable package; HyperFrames integration, atomic export bundles, video rendering tests.
 - Sprint 5: end-to-end white-label acceptance gate; fictional RV park demo and pilot validation.
 
-- White-label MVP increment (in review): persisted customer names/color, portal labels and approval snapshots. Next: logo assets, preview, consistent PDF/video and portable package.
+- White-label MVP increment (merged): persisted customer names/color, portal labels and approval snapshots. Next: logo assets, preview, consistent PDF/video and portable package.
 
-- Local transcription increment (in review): host FFmpeg/whisper CLI adapter, timestamped SRT persistence and authenticated UI. Next: Docker worker, queue, real-model validation and source-linked drafting.
+- Local transcription increment (merged): host FFmpeg/whisper CLI adapter, timestamped SRT persistence and authenticated UI. Next: Docker worker, queue, real-model validation and source-linked drafting.
 
-- Worker increment (in review): durable queue, retry/status UI and optional Docker transcription profile.
+- Worker increment (merged): durable queue, retry/status UI and optional Docker transcription profile.
+
+- Sprint 2 source-linked editor (in review): select timestamped cues, edit instructions, retain original source and require approval. Next: structured AI drafting adapter and exception handling.

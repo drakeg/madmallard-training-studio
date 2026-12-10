@@ -8,8 +8,10 @@ P0 hosted production: authenticated access and durable external database; Vercel
 P0 release gate: branded portal, checklist/PDF, decision diagram, video and portable export bundle; required third-party notices preserved separately. Custom domains and email branding apply when those capabilities exist.
 
 
-P0 white-label: brand profile and snapshot foundation in review; logo, favicon, secondary palette, complete accessible theme, stale output indicators and branded package acceptance remain outstanding.
+P0 white-label: brand profile and snapshot foundation merged; logo, favicon, secondary palette, complete accessible theme, stale output indicators and branded package acceptance remain outstanding.
 
 P0 transcription: container toolchain and model provisioning, durable background queue, real-media end-to-end tests, media isolation and resource quotas.
 
-Worker increment in review: queue and container toolchain; remaining real-model validation, resource isolation and source-linked drafting.
+Worker increment merged: queue and container toolchain; remaining real-model validation, resource isolation and source-linked drafting.
+
+P0 source-linked drafting editor in review; AI-assisted synthesis, decision/exception editing, full revision lifecycle and real-model validation remain open.
