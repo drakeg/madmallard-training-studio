@@ -24,6 +24,9 @@ def db():
     c.execute('CREATE TABLE IF NOT EXISTS transcripts (recording INTEGER PRIMARY KEY, body TEXT NOT NULL)')
     c.execute("CREATE TABLE IF NOT EXISTS transcription_jobs (recording INTEGER PRIMARY KEY, status TEXT NOT NULL, error TEXT, token TEXT, lease_until INTEGER)")
     c.execute('CREATE TABLE IF NOT EXISTS revision_sources (revision INTEGER PRIMARY KEY, recording INTEGER NOT NULL, cues TEXT NOT NULL)')
+    c.execute('CREATE TABLE IF NOT EXISTS revision_history (revision INTEGER PRIMARY KEY, procedure_id INTEGER NOT NULL, parent INTEGER)')
+    c.execute('INSERT OR IGNORE INTO revision_history(revision,procedure_id) SELECT id,id FROM revisions')
+    c.execute('CREATE INDEX IF NOT EXISTS revision_history_procedure ON revision_history(procedure_id,revision)')
     c.commit()
     return c
 
@@ -99,11 +102,14 @@ def logout():
     session.clear()
     return redirect('/login')
 
-PAGE = """<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>{{brand[2]}}</title><style>body{font:18px system-ui;max-width:850px;margin:3rem auto;padding:1rem;background:#f6f4ed;color:{{brand[3]}}}textarea,input{width:100%;font:inherit}button{padding:.7rem}article{border-top:1px solid;padding:1rem 0}</style><h1>{{brand[2]}}</h1><p>{{brand[1]}}</p>{% if demo %}<p role="alert"><strong>Temporary public demo:</strong> use fictional data only. Records are shared and may disappear at any time.</p>{% endif %}{% if not demo %}<form method="post" action="/logout"><input type="hidden" name="csrf" value="{{ csrf() }}"><button>Sign out</button></form>{% endif %}{% if not demo %}<p><a href="/recordings">Recording library</a> · <a href="/branding">Branding Studio</a></p>{% endif %}<p>Draft, approve, and export a consistent procedure.</p><form method="post" action="/draft"><input type="hidden" name="csrf" value="{{ csrf() }}"><label>Procedure title<input name="title" required maxlength="120"></label><label>Steps (one per line; include source timestamps)<textarea name="steps" rows="8" required></textarea></label><button>Save new revision</button></form>{% for id,title,steps,approved in rows %}<article><h2>{{title}} · Revision {{id}}</h2><ol>{% for step in steps %}<li>{{step}}</li>{% endfor %}</ol>{% if approved %}<a href="/export/{{id}}/checklist">Checklist</a> · <a href="/export/{{id}}/diagram">Mermaid source</a>{% else %}<form method="post" action="/approve/{{id}}"><input type="hidden" name="csrf" value="{{ csrf() }}"><button>Approve this revision</button></form>{% endif %}</article>{% endfor %}</html>"""
+PAGE = """<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>{{brand[2]}}</title><style>body{font:18px system-ui;max-width:850px;margin:3rem auto;padding:1rem;background:#f6f4ed;color:{{brand[3]}}}textarea,input{width:100%;font:inherit}button{padding:.7rem}article{border-top:1px solid;padding:1rem 0}</style><h1>{{brand[2]}}</h1><p>{{brand[1]}}</p>{% if demo %}<p role="alert"><strong>Temporary public demo:</strong> use fictional data only. Records are shared and may disappear at any time.</p>{% endif %}{% if not demo %}<form method="post" action="/logout"><input type="hidden" name="csrf" value="{{ csrf() }}"><button>Sign out</button></form>{% endif %}{% if not demo %}<p><a href="/recordings">Recording library</a> · <a href="/branding">Branding Studio</a></p>{% endif %}<p>Draft, approve, and export a consistent procedure.</p><form method="post" action="/draft"><input type="hidden" name="csrf" value="{{ csrf() }}"><label>Procedure title<input name="title" required maxlength="120"></label><label>Steps (one per line; include source timestamps)<textarea name="steps" rows="8" required></textarea></label><button>Save new revision</button></form>{% for id,title,steps,approved,procedure,latest,current in rows %}<article><h2>{{title}} · Revision {{id}}</h2><p>Procedure {{procedure}} · {% if approved and id==current %}Current approved{% elif approved %}Historical approved{% elif id==latest %}Pending approval{% else %}Superseded draft{% endif %}</p>{% if id==latest %}<p><a href="/revisions/{{id}}/edit">Create corrected revision</a></p>{% endif %}<ol>{% for step in steps %}<li>{{step}}</li>{% endfor %}</ol>{% if approved %}<a href="/export/{{id}}/checklist">Checklist</a> · <a href="/export/{{id}}/diagram">Mermaid source</a>{% elif id==latest %}<form method="post" action="/approve/{{id}}"><input type="hidden" name="csrf" value="{{ csrf() }}"><button>Approve this revision</button></form>{% endif %}</article>{% endfor %}</html>"""
 @app.get('/')
 def index():
     with closing(db()) as c, c:
-        rows = [(i,t,json.loads(s),a) for i,t,s,a in c.execute('SELECT * FROM revisions ORDER BY id DESC')]
+        rows = [(i,t,json.loads(s),a,p,l,k) for i,t,s,a,p,l,k in c.execute("""SELECT r.id,r.title,r.steps,r.approved,h.procedure_id,
+          (SELECT MAX(revision) FROM revision_history WHERE procedure_id=h.procedure_id),
+          (SELECT MAX(x.id) FROM revisions x JOIN revision_history y ON y.revision=x.id WHERE y.procedure_id=h.procedure_id AND x.approved=1)
+          FROM revisions r JOIN revision_history h ON h.revision=r.id ORDER BY h.procedure_id DESC,r.id DESC""")]
     return render_template_string(PAGE, rows=rows, demo=os.getenv('VERCEL') == '1')
 @app.post('/draft')
 def draft():
@@ -116,7 +122,13 @@ def draft():
 @app.post('/approve/<int:i>')
 def approve(i):
     with closing(db()) as c, c:
-        if not c.execute('UPDATE revisions SET approved=1 WHERE id=?',(i,)).rowcount: abort(404)
+        c.execute('BEGIN IMMEDIATE')
+        row=c.execute('SELECT r.approved,h.procedure_id FROM revisions r JOIN revision_history h ON h.revision=r.id WHERE r.id=?',(i,)).fetchone()
+        if not row: abort(404)
+        if row[0]: return redirect('/')
+        latest=c.execute('SELECT MAX(revision) FROM revision_history WHERE procedure_id=?',(row[1],)).fetchone()[0]
+        if i!=latest: abort(409,'A newer draft exists. Approve the latest revision instead.')
+        c.execute('UPDATE revisions SET approved=1 WHERE id=?',(i,))
         c.execute('INSERT OR IGNORE INTO approval_brands VALUES (?,?)',(i,current_brand(c)[0]))
     return redirect('/')
 @app.get('/export/<int:i>/<kind>')
@@ -239,3 +251,25 @@ def source_draft(i):
             c.execute('INSERT INTO revision_sources VALUES (?,?,?)',(revision,i,json.dumps(sources)))
         return redirect('/')
     return render_template_string("""<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Source-linked draft</title><style>body{font:16px system-ui;max-width:850px;margin:2rem auto;padding:1rem}textarea{display:block;width:100%;margin:.5rem 0 1rem}fieldset{margin:1rem 0}</style><h1>Create procedure</h1><p><a href="/recordings/{{i}}/transcript">Back to transcript</a></p><p>Select up to 15 source cues and rewrite them as actionable instructions. These are verbatim suggestions, not AI-generated procedures. Review all relevant cues before saving.</p><form method="post"><input type="hidden" name="csrf" value="{{csrf()}}"><label>Title <input name="title" required maxlength="120" value="{{name[:120]}}"></label>{% for start,end,content in cues %}<fieldset><legend>{{start}} – {{end}}</legend><p>{{content}}</p><label><input type="checkbox" name="cue" value="{{loop.index0}}"> Include as step</label><label>Instruction<textarea name="step_{{loop.index0}}" maxlength="500">{{content[:500]}}</textarea></label></fieldset>{% endfor %}<button>Save unapproved draft</button></form></html>""",i=i,name=row[0],cues=cues)
+
+
+@app.route('/revisions/<int:i>/edit', methods=['GET','POST'])
+def edit_revision(i):
+    with closing(db()) as c,c:
+        if request.method=='POST': c.execute('BEGIN IMMEDIATE')
+        row=c.execute('SELECT r.title,r.steps,h.procedure_id FROM revisions r JOIN revision_history h ON h.revision=r.id WHERE r.id=?',(i,)).fetchone()
+        if not row: abort(404)
+        title,raw,procedure=row
+        steps=json.loads(raw)
+        source=c.execute('SELECT recording,cues FROM revision_sources WHERE revision=?',(i,)).fetchone()
+        latest=c.execute('SELECT MAX(revision) FROM revision_history WHERE procedure_id=?',(procedure,)).fetchone()[0]
+        if latest!=i: abort(409,'A newer revision exists. Return to the dashboard.')
+        if request.method=='POST':
+            new_title=request.form.get('title','').strip()
+            new_steps=[v.strip() for v in request.form.getlist('step')]
+            if not 1<=len(new_title)<=120 or len(new_steps)!=len(steps) or any(not 1<=len(v)<=500 for v in new_steps): abort(400)
+            new_id=c.execute('INSERT INTO revisions(title,steps) VALUES (?,?)',(new_title,json.dumps(new_steps))).lastrowid
+            c.execute('INSERT INTO revision_history VALUES (?,?,?)',(new_id,procedure,i))
+            if source: c.execute('INSERT INTO revision_sources VALUES (?,?,?)',(new_id,*source))
+            return redirect('/')
+    return render_template_string("""<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Edit procedure</title><style>body{font:16px system-ui;max-width:800px;margin:2rem auto;padding:1rem}textarea{display:block;width:100%;margin:.5rem 0 1rem}input{max-width:100%}</style><h1>Correct procedure</h1><p><a href="/">Back to dashboard</a></p><p>Based on revision {{i}}. Saving creates a new unapproved revision. Existing approved exports remain unchanged. Step order and source references are preserved.</p><form method="post"><input type="hidden" name="csrf" value="{{csrf()}}"><label>Title <input name="title" required maxlength="120" value="{{title}}"></label>{% for step in steps %}<p><label>Step {{loop.index}}<textarea name="step" required maxlength="500" rows="3">{{step}}</textarea></label>{% if cues %}<small>Source: {{cues[loop.index0][0]}} – {{cues[loop.index0][1]}} · {{cues[loop.index0][2]}}</small>{% endif %}</p>{% endfor %}<button>Save corrected draft</button></form></html>""",i=i,title=title,steps=steps,cues=json.loads(source[1]) if source else None)
