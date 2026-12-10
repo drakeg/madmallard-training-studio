@@ -104,6 +104,22 @@ class Workflow(unittest.TestCase):
         self.post('/recordings/1/transcript')
         self.assertTrue(worker.run_one(lambda media: 'Recovered transcript'))
         self.assertIn(b'Recovered transcript',self.client.get('/recordings/1/transcript').data)
+    def test_source_draft(self):
+        self.post('/recordings',{'recording':(io.BytesIO(b'example'),'sample.wav')})
+        self.assertEqual(self.client.get('/recordings/1/draft').status_code,404)
+        self.post('/recordings/1/transcript')
+        srt='1\n00:00:01,000 --> 00:00:03,000\nCheck booking\n\n2\n00:00:04,000 --> 00:00:06,000\nLeave packet'
+        worker.run_one(lambda media:srt)
+        self.assertIn(b'Check booking',self.client.get('/recordings/1/draft').data)
+        self.assertEqual(self.post('/recordings/1/draft',{'title':'Arrival','cue':'999','step_999':'Invalid'}).status_code,400)
+        self.assertEqual(self.post('/recordings/1/draft',{'title':'Arrival','cue':['0','1'],'step_0':'Verify reservation','step_1':'Prepare packet'}).status_code,302)
+        self.assertEqual(self.client.get('/export/1/checklist').status_code,404)
+        self.assertEqual(self.post('/approve/1').status_code,302)
+        body=self.client.get('/export/1/checklist').data
+        self.assertIn(b'Verify reservation',body)
+        self.assertIn(b'00:00:01,000 - 00:00:03,000',body)
+        with patch.dict('os.environ',{'VERCEL':'1'}):
+            self.assertEqual(self.client.get('/recordings/1/draft').status_code,404)
     def test_vercel_database_path(self):
         with patch.dict('os.environ', {'VERCEL':'1','TRAINING_DB':'/data/training.sqlite3'}, clear=True):
             self.assertEqual(app.database_path(), '/tmp/training.sqlite3')

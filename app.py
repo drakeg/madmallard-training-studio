@@ -1,5 +1,6 @@
 import os, sqlite3, json, html, secrets, hmac, io, re
 from pathlib import PurePath
+from drafting import cues_from_srt
 from contextlib import closing
 from werkzeug.security import generate_password_hash, check_password_hash
 from flask import Flask, request, redirect, abort, render_template_string, Response, session, send_file
@@ -22,6 +23,7 @@ def db():
     c.execute('CREATE TABLE IF NOT EXISTS approval_brands (revision INTEGER PRIMARY KEY, brand INTEGER NOT NULL)')
     c.execute('CREATE TABLE IF NOT EXISTS transcripts (recording INTEGER PRIMARY KEY, body TEXT NOT NULL)')
     c.execute("CREATE TABLE IF NOT EXISTS transcription_jobs (recording INTEGER PRIMARY KEY, status TEXT NOT NULL, error TEXT, token TEXT, lease_until INTEGER)")
+    c.execute('CREATE TABLE IF NOT EXISTS revision_sources (revision INTEGER PRIMARY KEY, recording INTEGER NOT NULL, cues TEXT NOT NULL)')
     c.commit()
     return c
 
@@ -41,9 +43,9 @@ def security_context():
 
 @app.before_request
 def protect():
-    if request.endpoint in ('recordings', 'recording_download', 'branding', 'recording_transcript') and demo_mode():
+    if request.endpoint in ('recordings', 'recording_download', 'branding', 'recording_transcript', 'source_draft') and demo_mode():
         abort(404)
-    if request.endpoint in ('recordings', 'recording_download', 'branding', 'recording_transcript') and not session.get('owner'):
+    if request.endpoint in ('recordings', 'recording_download', 'branding', 'recording_transcript', 'source_draft') and not session.get('owner'):
         return redirect('/login')
     if request.endpoint == 'recordings' and request.method == 'POST':
         request.max_content_length = 51 * 1024 * 1024
@@ -121,6 +123,7 @@ def approve(i):
 def export(i,kind):
     with closing(db()) as c, c:
         row=c.execute('SELECT title,steps FROM revisions WHERE id=? AND approved=1',(i,)).fetchone()
+        source=c.execute('SELECT recording,cues FROM revision_sources WHERE revision=?',(i,)).fetchone()
         brand=c.execute('SELECT id,organization,portal,primary_color FROM brands WHERE id=COALESCE((SELECT brand FROM approval_brands WHERE revision=?),1)',(i,)).fetchone()
     if not row: abort(404)
     title, raw = row
@@ -133,6 +136,8 @@ def export(i,kind):
             return ''.join(ch if ch.isalnum() or ch in ' .,:/-' else f'#{ord(ch)};' for ch in s)
         body=f'%% Revision {i}; brand revision {brand[0]}\nflowchart TD\n  Brand["{safe(brand[1])} — {safe(brand[2])}"]\n  Brand --> S0\n  classDef branded fill:{brand[3]},color:#ffffff,stroke:{brand[3]};\n  class Brand branded;\n'+'\n'.join(f'  S{n}["{safe(s)}"]' for n,s in enumerate(steps))+'\n'+'\n'.join(f'  S{n} --> S{n+1}' for n in range(len(steps)-1))
     else: abort(404)
+    if source and kind=='checklist':
+        body+='\n\nSource recording '+str(source[0])+'\n'+'\n'.join(f'Step {n}: {cue[0]} - {cue[1]}' for n,cue in enumerate(json.loads(source[1]),1))
     return Response(body,mimetype='text/plain',headers={'Content-Disposition':f'attachment; filename=revision-{i}-{kind}.txt'})
 @app.get('/health')
 def health():
@@ -207,4 +212,30 @@ def recording_transcript(i):
         return redirect(request.path)
     with closing(db()) as c:
         job=c.execute('SELECT status,error FROM transcription_jobs WHERE recording=?',(i,)).fetchone()
-    return render_template_string("""<!doctype html><html lang="en"><meta charset="utf-8"><title>Transcript</title>{% if job and job[0] in ('queued','running') and not saved %}<meta http-equiv="refresh" content="5">{% endif %}<h1>{{brand[1]}} — {{name}}</h1><a href="/recordings">Recordings</a>{% if saved %}<p>Complete</p><pre style="white-space:pre-wrap">{{saved[0]}}</pre>{% else %}{% if job %}<p role="status">{{job[0]|capitalize}}</p>{% if job[1] %}<p role="alert">{{job[1]}}</p>{% endif %}{% endif %}{% if not job or job[0]=='failed' %}<form method="post"><input type="hidden" name="csrf" value="{{csrf()}}"><button>{{'Retry transcription' if job else 'Transcribe locally'}}</button></form>{% else %}<p>You can leave this page. Processing requires the local worker.</p>{% endif %}{% endif %}</html>""",name=row[0],saved=saved,job=job)
+    return render_template_string("""<!doctype html><html lang="en"><meta charset="utf-8"><title>Transcript</title>{% if job and job[0] in ('queued','running') and not saved %}<meta http-equiv="refresh" content="5">{% endif %}<h1>{{brand[1]}} — {{name}}</h1><a href="/recordings">Recordings</a>{% if saved %}<p>Complete · <a href="/recordings/{{i}}/draft">Create procedure from transcript</a></p><pre style="white-space:pre-wrap">{{saved[0]}}</pre>{% else %}{% if job %}<p role="status">{{job[0]|capitalize}}</p>{% if job[1] %}<p role="alert">{{job[1]}}</p>{% endif %}{% endif %}{% if not job or job[0]=='failed' %}<form method="post"><input type="hidden" name="csrf" value="{{csrf()}}"><button>{{'Retry transcription' if job else 'Transcribe locally'}}</button></form>{% else %}<p>You can leave this page. Processing requires the local worker.</p>{% endif %}{% endif %}</html>""",name=row[0],saved=saved,job=job,i=i)
+
+
+@app.route('/recordings/<int:i>/draft', methods=['GET','POST'])
+def source_draft(i):
+    with closing(db()) as c:
+        row=c.execute('SELECT recordings.name,transcripts.body FROM recordings JOIN transcripts ON recordings.id=transcripts.recording WHERE recordings.id=?',(i,)).fetchone()
+    if not row: abort(404)
+    cues=cues_from_srt(row[1])
+    if not cues: return 'No valid timestamped cues. Review the transcript.',422
+    if request.method=='POST':
+        title=request.form.get('title','').strip()
+        selections=request.form.getlist('cue')
+        if not 1<=len(title)<=120 or not 1<=len(selections)<=15 or len(set(selections))!=len(selections): abort(400)
+        steps=[]; sources=[]
+        for selection in selections:
+            if not selection.isascii() or not selection.isdigit() or len(selection)>6: abort(400)
+            n=int(selection)
+            if str(n)!=selection or not 0<=n<len(cues): abort(400)
+            step=request.form.get('step_'+selection,'').strip()
+            if not 1<=len(step)<=500: abort(400)
+            steps.append(step); sources.append(cues[n])
+        with closing(db()) as c,c:
+            revision=c.execute('INSERT INTO revisions(title,steps) VALUES (?,?)',(title,json.dumps(steps))).lastrowid
+            c.execute('INSERT INTO revision_sources VALUES (?,?,?)',(revision,i,json.dumps(sources)))
+        return redirect('/')
+    return render_template_string("""<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Source-linked draft</title><style>body{font:16px system-ui;max-width:850px;margin:2rem auto;padding:1rem}textarea{display:block;width:100%;margin:.5rem 0 1rem}fieldset{margin:1rem 0}</style><h1>Create procedure</h1><p><a href="/recordings/{{i}}/transcript">Back to transcript</a></p><p>Select up to 15 source cues and rewrite them as actionable instructions. These are verbatim suggestions, not AI-generated procedures. Review all relevant cues before saving.</p><form method="post"><input type="hidden" name="csrf" value="{{csrf()}}"><label>Title <input name="title" required maxlength="120" value="{{name[:120]}}"></label>{% for start,end,content in cues %}<fieldset><legend>{{start}} – {{end}}</legend><p>{{content}}</p><label><input type="checkbox" name="cue" value="{{loop.index0}}"> Include as step</label><label>Instruction<textarea name="step_{{loop.index0}}" maxlength="500">{{content[:500]}}</textarea></label></fieldset>{% endfor %}<button>Save unapproved draft</button></form></html>""",i=i,name=row[0],cues=cues)

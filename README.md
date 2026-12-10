@@ -34,3 +34,6 @@ Install FFmpeg and whisper.cpp CLI using your platform package manager. Set `WHI
 
 ### Docker transcription worker
 Place a compatible Whisper model in the configured `WHISPER_MODELS_DIR` (default `./models`); set `WHISPER_MODEL_FILE` to its filename. No model is bundled or downloaded automatically. Run `docker compose --profile transcription up --build -d`. The optional worker builds whisper.cpp v1.8.3 and installs FFmpeg, shares the database volume, and mounts models read-only. Queued jobs survive restarts; interrupted running jobs become retryable after a 20-minute lease. The UI refreshes every five seconds.
+
+## Source-linked procedure drafts
+Open a completed recording transcript and choose Create procedure from transcript. Select up to 15 timestamped cues, rewrite the suggested verbatim text as instructions, and save an unapproved revision. Approved checklist exports include source recording and per-step timestamp ranges. The original cue text is stored with the revision. This is an extractive editor, not AI inference; decisions, exception handling and AI drafting remain planned.
