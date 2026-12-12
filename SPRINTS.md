@@ -14,4 +14,6 @@
 
 - Sprint 2 source-linked editor (merged): select timestamped cues, edit instructions, retain original source and require approval. Next: structured AI drafting adapter and exception handling.
 
-- Procedure revision lifecycle (in review): stable identity, parent links, corrections, latest-only approval and preserved historical exports.
+- Procedure revision lifecycle (merged): stable identity, parent links, corrections, latest-only approval and preserved historical exports.
+
+- Sprint 2 local AI drafting (in review): optional Ollama adapter, database-backed model settings, validated suggestions and manual review. Next: real-model verification and decisions/exceptions.

@@ -8,6 +8,7 @@ services:
     environment:
       TRAINING_SETUP_TOKEN: ${TRAINING_SETUP_TOKEN:-}
       TRAINING_SECRET: ${TRAINING_SECRET:-}
+      OLLAMA_URL: ${OLLAMA_URL:-http://host.docker.internal:11434}
     volumes:
       - training-data:/data
     restart: unless-stopped
