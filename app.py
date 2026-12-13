@@ -29,6 +29,7 @@ def db():
     c.execute('INSERT OR IGNORE INTO revision_history(revision,procedure_id) SELECT id,id FROM revisions')
     c.execute('CREATE INDEX IF NOT EXISTS revision_history_procedure ON revision_history(procedure_id,revision)')
     c.execute('CREATE TABLE IF NOT EXISTS ai_settings (id INTEGER PRIMARY KEY CHECK(id=1), model TEXT NOT NULL)')
+    c.execute('CREATE TABLE IF NOT EXISTS revision_exceptions (revision INTEGER PRIMARY KEY, rules TEXT NOT NULL)')
     c.commit()
     return c
 
@@ -138,6 +139,7 @@ def export(i,kind):
     with closing(db()) as c, c:
         row=c.execute('SELECT title,steps FROM revisions WHERE id=? AND approved=1',(i,)).fetchone()
         source=c.execute('SELECT recording,cues FROM revision_sources WHERE revision=?',(i,)).fetchone()
+        exceptions=load_exceptions(c,i)
         brand=c.execute('SELECT id,organization,portal,primary_color FROM brands WHERE id=COALESCE((SELECT brand FROM approval_brands WHERE revision=?),1)',(i,)).fetchone()
     if not row: abort(404)
     title, raw = row
@@ -150,6 +152,27 @@ def export(i,kind):
             return ''.join(ch if ch.isalnum() or ch in ' .,:/-' else f'#{ord(ch)};' for ch in s)
         body=f'%% Revision {i}; brand revision {brand[0]}\nflowchart TD\n  Brand["{safe(brand[1])} — {safe(brand[2])}"]\n  Brand --> S0\n  classDef branded fill:{brand[3]},color:#ffffff,stroke:{brand[3]};\n  class Brand branded;\n'+'\n'.join(f'  S{n}["{safe(s)}"]' for n,s in enumerate(steps))+'\n'+'\n'.join(f'  S{n} --> S{n+1}' for n in range(len(steps)-1))
     else: abort(404)
+    if exceptions and kind=='checklist':
+        body+='\n\nExceptions (stop the normal procedure and follow the specified action):'
+        for step,condition,action in exceptions:
+            body+=f'\nStep {step+1}: If {condition}, then {action}'
+    if exceptions and kind=='diagram':
+        # Check exception conditions BEFORE the normal step. An exception ends this path.
+        grouped={}
+        for step,condition,action in exceptions:
+            grouped.setdefault(step,[]).append((condition,action))
+        def entry(n): return f'D{n}_0' if n in grouped else f'S{n}'
+        lines=[f'%% Revision {i}; brand revision {brand[0]}','flowchart TD',f'  Brand["{safe(brand[1])} — {safe(brand[2])}"]',f'  Brand --> {entry(0)}',f'  classDef branded fill:{brand[3]},color:#ffffff,stroke:{brand[3]};','  class Brand branded;']
+        for n,step_text in enumerate(steps):
+            lines.append(f'  S{n}["{safe(step_text)}"]')
+            rules=grouped.get(n,[])
+            for j,(condition,action) in enumerate(rules):
+                d=f'D{n}_{j}'; e=f'E{n}_{j}'
+                next_node=f'D{n}_{j+1}' if j+1<len(rules) else f'S{n}'
+                lines.extend([f'  {d}{{"{safe(condition)}?"}}',f'  {d} -->|Yes| {e}["{safe(action)}"]',f'  {e} --> STOP',f'  {d} -->|No| {next_node}'])
+            if n+1<len(steps): lines.append(f'  S{n} --> {entry(n+1)}')
+        lines.append('  STOP([Stop normal procedure])')
+        body='\n'.join(lines)
     if source and kind=='checklist':
         body+='\n\nSource recording '+str(source[0])+'\n'+'\n'.join(f'Step {n}: {cue[0]} - {cue[1]}' for n,cue in enumerate(json.loads(source[1]),1))
     return Response(body,mimetype='text/plain',headers={'Content-Disposition':f'attachment; filename=revision-{i}-{kind}.txt'})
@@ -274,17 +297,22 @@ def edit_revision(i):
         title,raw,procedure=row
         steps=json.loads(raw)
         source=c.execute('SELECT recording,cues FROM revision_sources WHERE revision=?',(i,)).fetchone()
+        exceptions=load_exceptions(c,i)
         latest=c.execute('SELECT MAX(revision) FROM revision_history WHERE procedure_id=?',(procedure,)).fetchone()[0]
         if latest!=i: abort(409,'A newer revision exists. Return to the dashboard.')
         if request.method=='POST':
             new_title=request.form.get('title','').strip()
             new_steps=[v.strip() for v in request.form.getlist('step')]
             if not 1<=len(new_title)<=120 or len(new_steps)!=len(steps) or any(not 1<=len(v)<=500 for v in new_steps): abort(400)
+            try:
+                rules=parse_exceptions(request.form,len(steps)) if 'exceptions_present' in request.form else exceptions
+            except ValueError as exc: abort(400,str(exc))
             new_id=c.execute('INSERT INTO revisions(title,steps) VALUES (?,?)',(new_title,json.dumps(new_steps))).lastrowid
+            if rules: c.execute('INSERT INTO revision_exceptions VALUES (?,?)',(new_id,json.dumps(rules)))
             c.execute('INSERT INTO revision_history VALUES (?,?,?)',(new_id,procedure,i))
             if source: c.execute('INSERT INTO revision_sources VALUES (?,?,?)',(new_id,*source))
             return redirect('/')
-    return render_template_string("""<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Edit procedure</title><style>body{font:16px system-ui;max-width:800px;margin:2rem auto;padding:1rem}textarea{display:block;width:100%;margin:.5rem 0 1rem}input{max-width:100%}</style><h1>Correct procedure</h1><p><a href="/">Back to dashboard</a></p><p>Based on revision {{i}}. Saving creates a new unapproved revision. Existing approved exports remain unchanged. Step order and source references are preserved.</p><form method="post"><input type="hidden" name="csrf" value="{{csrf()}}"><label>Title <input name="title" required maxlength="120" value="{{title}}"></label>{% for step in steps %}<p><label>Step {{loop.index}}<textarea name="step" required maxlength="500" rows="3">{{step}}</textarea></label>{% if cues %}<small>Source: {{cues[loop.index0][0]}} – {{cues[loop.index0][1]}} · {{cues[loop.index0][2]}}</small>{% endif %}</p>{% endfor %}<button>Save corrected draft</button></form></html>""",i=i,title=title,steps=steps,cues=json.loads(source[1]) if source else None)
+    return render_template_string("""<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Edit procedure</title><style>body{font:16px system-ui;max-width:800px;margin:2rem auto;padding:1rem}textarea{display:block;width:100%;margin:.5rem 0 1rem}input{max-width:100%}</style><h1>Correct procedure</h1><p><a href="/">Back to dashboard</a></p><p>Based on revision {{i}}. Saving creates a new unapproved revision. Existing approved exports remain unchanged. Step order and source references are preserved.</p><form method="post"><input type="hidden" name="csrf" value="{{csrf()}}"><label>Title <input name="title" required maxlength="120" value="{{title}}"></label>{% for step in steps %}<p><label>Step {{loop.index}}<textarea name="step" required maxlength="500" rows="3">{{step}}</textarea></label>{% if cues %}<small>Source: {{cues[loop.index0][0]}} – {{cues[loop.index0][1]}} · {{cues[loop.index0][2]}}</small>{% endif %}</p>{% endfor %}<h2>Exceptions and decisions</h2><p>Up to three exceptions. Check the condition before the selected step. If true, follow the exception action and stop the normal procedure. Leave unused rows blank.</p><input type="hidden" name="exceptions_present" value="1">{% for rule in rules %}<fieldset><legend>Exception {{loop.index}}</legend><label>Before step <select name="exception_step"><option value="">Unused</option>{% for step in steps %}<option value="{{loop.index0}}" {% if rule and rule[0]==loop.index0 %}selected{% endif %}>{{loop.index}}: {{step[:80]}}</option>{% endfor %}</select></label><label>Condition<textarea name="exception_condition" maxlength="200" rows="2">{{rule[1] if rule else ''}}</textarea></label><label>Action<textarea name="exception_action" maxlength="500" rows="3">{{rule[2] if rule else ''}}</textarea></label></fieldset>{% endfor %}<button>Save corrected draft</button></form></html>""",i=i,title=title,steps=steps,cues=json.loads(source[1]) if source else None,rules=exceptions+[None]*(3-len(exceptions)))
 
 
 # The deployment operator controls the network destination, not browser input.
@@ -301,3 +329,28 @@ def ai_settings():
             return redirect('/settings/ai')
         row=c.execute('SELECT model FROM ai_settings WHERE id=1').fetchone()
     return render_template_string("""<!doctype html><html lang="en"><meta charset="utf-8"><title>AI settings</title><h1>Local AI drafting</h1><p><a href="/">Back to dashboard</a></p><p>Optional Ollama provider. Transcript text is sent to the deployment-configured endpoint only when you request AI suggestions. Use a trusted local model. Leave blank to disable.</p><form method="post"><input type="hidden" name="csrf" value="{{csrf()}}"><label>Installed model <input name="model" maxlength="128" value="{{model}}"></label><button>Save settings</button></form></html>""",model=row[0] if row else '')
+
+
+
+def load_exceptions(c, revision):
+    row=c.execute('SELECT rules FROM revision_exceptions WHERE revision=?',(revision,)).fetchone()
+    return json.loads(row[0]) if row else []
+
+
+def parse_exceptions(form, step_count):
+    indices=form.getlist('exception_step')
+    conditions=form.getlist('exception_condition')
+    actions=form.getlist('exception_action')
+    if not len(indices)==len(conditions)==len(actions)<=3:
+        raise ValueError('At most three complete exception rows are allowed.')
+    rules=[]
+    seen=set()
+    for raw,condition,action in zip(indices,conditions,actions):
+        condition=condition.strip(); action=action.strip()
+        if not raw and not condition and not action: continue
+        if raw not in {str(n) for n in range(step_count)} or not 1<=len(condition)<=200 or not 1<=len(action)<=500 or not condition.isprintable() or not action.isprintable():
+            raise ValueError('Each exception requires a valid step, condition and action.')
+        key=(int(raw),condition.casefold())
+        if key in seen: raise ValueError('Duplicate exception condition.')
+        seen.add(key); rules.append([int(raw),condition,action])
+    return sorted(rules,key=lambda r:r[0])
