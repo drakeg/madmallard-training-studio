@@ -11,3 +11,5 @@ Procedure register leads on wide screens; draft worksheet sits alongside it. Mob
 
 ## Quality gate
 Apply Mad Mallard Avoid AI Design to changes: question repetitive cards, meaningless metrics, generic labels and over-styled navigation. Verify real browser desktop/mobile, keyboard navigation, contrast, overflow, empty/error states and workflow behavior. Do not claim visual inspection without evidence. Retain useful existing conventions and accessible controls.
+
+Campground field guide: restrained campsite line art, forest office tones and campground-specific examples. Customer accent remains authoritative.

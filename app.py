@@ -49,9 +49,9 @@ def security_context():
 
 @app.before_request
 def protect():
-    if request.endpoint in ('recordings', 'recording_download', 'branding', 'recording_transcript', 'source_draft', 'ai_settings') and demo_mode():
+    if request.endpoint in ('recordings', 'recording_download', 'branding', 'recording_transcript', 'source_draft', 'ai_settings', 'admin', 'admin_account') and demo_mode():
         abort(404)
-    if request.endpoint in ('recordings', 'recording_download', 'branding', 'recording_transcript', 'source_draft', 'ai_settings') and not session.get('owner'):
+    if request.endpoint in ('recordings', 'recording_download', 'branding', 'recording_transcript', 'source_draft', 'ai_settings', 'admin', 'admin_account') and not session.get('owner'):
         return redirect('/login')
     if request.endpoint == 'recordings' and request.method == 'POST':
         request.max_content_length = 51 * 1024 * 1024
@@ -350,3 +350,31 @@ def parse_exceptions(form, step_count):
         if key in seen: raise ValueError('Duplicate exception condition.')
         seen.add(key); rules.append([int(raw),condition,action])
     return sorted(rules,key=lambda r:r[0])
+
+
+@app.get('/admin')
+def admin():
+    with closing(db()) as c:
+        username=c.execute('SELECT username FROM owner WHERE id=1').fetchone()
+        model=c.execute('SELECT model FROM ai_settings WHERE id=1').fetchone()
+        recordings=c.execute('SELECT COUNT(*) FROM recordings').fetchone()[0]
+        jobs=dict(c.execute('SELECT status,COUNT(*) FROM transcription_jobs GROUP BY status'))
+        procedures=c.execute('SELECT COUNT(DISTINCT procedure_id) FROM revision_history').fetchone()[0]
+    return render_template('admin.html',username=username[0] if username else 'Not configured',model=model[0] if model and model[0] else 'Disabled',recordings=recordings,jobs=jobs,procedures=procedures)
+
+@app.route('/admin/account',methods=['GET','POST'])
+def admin_account():
+    with closing(db()) as c,c:
+        owner=c.execute('SELECT username,password_hash FROM owner WHERE id=1').fetchone()
+        if not owner: return redirect('/setup')
+        if request.method=='POST':
+            username=request.form.get('username','').strip()
+            current=request.form.get('current_password','')
+            password=request.form.get('new_password','')
+            if not check_password_hash(owner[1],current):
+                return render_template('account.html',username=owner[0],error='Current password is incorrect.'),400
+            if not 1<=len(username)<=80 or not username.isprintable() or (password and not 12<=len(password)<=256): abort(400)
+            c.execute('UPDATE owner SET username=?,password_hash=? WHERE id=1',(username,generate_password_hash(password) if password else owner[1]))
+            session.clear()
+            return redirect('/login')
+    return render_template('account.html',username=owner[0],error=None)

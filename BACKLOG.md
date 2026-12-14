@@ -25,3 +25,5 @@ Structured exceptions in review; next flexible source-linked step editing, logo 
 P0 product usability: shared interface in review; next visual QA on desktop/mobile, workflow simplification, customer logo/favicon, accessible status/empty/error states and end-to-end demo.
 
 UI: handbook refinement in review; remaining visual QA, customer logo and favicon, guided workflow and richer editing.
+
+P0: staff accounts and roles, session revocation, logo/favicon, backup/restore and persistent authenticated hosting.
