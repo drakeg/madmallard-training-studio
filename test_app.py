@@ -184,6 +184,17 @@ class Workflow(unittest.TestCase):
         self.assertEqual(self.post('/revisions/2/edit',data).status_code,400)
         data['exception_step']=['0','0'];data['exception_condition']=['No booking','no booking']
         self.assertEqual(self.post('/revisions/2/edit',data).status_code,400)
+    def test_shared_interface(self):
+        for route in ['/', '/recordings', '/branding', '/settings/ai']:
+            body=self.client.get(route).data
+            self.assertIn(b'studio.css',body)
+            self.assertIn(b'aria-label="Workspace"',body)
+            self.assertIn(b'Powered by Mad Mallard Solutions',body)
+        self.client=app.app.test_client()
+        with self.client.get('/static/studio.css') as response:
+            self.assertEqual(response.status_code,200)
+        with patch.dict('os.environ',{'TRAINING_SETUP_TOKEN':'test-token'}):
+            self.assertIn(b'studio.css',self.client.get('/login',follow_redirects=True).data)
     def test_vercel_database_path(self):
         with patch.dict('os.environ', {'VERCEL':'1','TRAINING_DB':'/data/training.sqlite3'}, clear=True):
             self.assertEqual(app.database_path(), '/tmp/training.sqlite3')

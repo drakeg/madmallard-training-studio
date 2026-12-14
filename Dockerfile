@@ -3,6 +3,8 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt && useradd --uid 10001 --create-home studio && mkdir /data && chown studio /data
 COPY app.py transcription.py worker.py drafting.py ai_drafting.py .
+COPY templates templates
+COPY static static
 USER studio
 ENV TRAINING_DB=/data/training.sqlite3
 EXPOSE 8080

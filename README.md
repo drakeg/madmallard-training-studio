@@ -46,3 +46,6 @@ Install and run Ollama separately with a suitable model. In AI settings, enter t
 
 ## Procedure exceptions
 Corrected revisions support up to three conditional stop rules. Evaluate each condition before its selected step; if true, perform the exception action and stop the normal procedure. Approved checklist and Mermaid source exports include these rules. Arbitrary branching and resume destinations are not yet supported.
+
+## Workspace interface
+A shared, responsive application shell and locally served stylesheet cover the dashboard, recordings, transcript, procedure editors, branding, AI settings and authentication. The saved customer accent is used throughout. No third-party font or CSS network dependency. Existing brand snapshots are preserved; new installations use a neutral organization name.

@@ -19,3 +19,5 @@
 - Sprint 2 local AI drafting (in review): optional Ollama adapter, database-backed model settings, validated suggestions and manual review. Next: real-model verification and decisions/exceptions.
 
 - Structured exceptions (in review): revisioned stop rules, checklist and Mermaid source branches, regression tests.
+
+- UX/UI overhaul (in review): shared templates and navigation, responsive workspace, dashboard summaries, recording cards, brand preview and accessible form styles. Next: browser visual QA, workflow usability and customer logo assets.
