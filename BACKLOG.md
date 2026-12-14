@@ -21,3 +21,5 @@ Revision lifecycle merged: fixed-order corrections, parent history and current a
 P0 AI drafting: local Ollama adapter in review; test real model, asynchronous inference, multi-cue source associations and decision/exception editing.
 
 Structured exceptions in review; next flexible source-linked step editing, logo assets, branded PDF and rendered graph.
+
+P0 product usability: shared interface in review; next visual QA on desktop/mobile, workflow simplification, customer logo/favicon, accessible status/empty/error states and end-to-end demo.

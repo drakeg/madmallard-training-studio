@@ -1,0 +1,4 @@
+{% extends "base.html" %}
+{% block title %}Transcript{% endblock %}
+{% block head %}{% if job and job[0] in ('queued','running') and not saved %}<meta http-equiv="refresh" content="5">{% endif %}{% endblock %}
+{% block content %}<h1>{{brand[1]}} — {{name}}</h1><a href="/recordings">Recordings</a>{% if saved %}<p>Complete · <a href="/recordings/{{i}}/draft">Create procedure from transcript</a></p><pre style="white-space:pre-wrap">{{saved[0]}}</pre>{% else %}{% if job %}<p role="status">{{job[0]|capitalize}}</p>{% if job[1] %}<p role="alert">{{job[1]}}</p>{% endif %}{% endif %}{% if not job or job[0]=='failed' %}<form method="post"><input type="hidden" name="csrf" value="{{csrf()}}"><button>{{'Retry transcription' if job else 'Transcribe locally'}}</button></form>{% else %}<p>You can leave this page. Processing requires the local worker.</p>{% endif %}{% endif %}{% endblock %}

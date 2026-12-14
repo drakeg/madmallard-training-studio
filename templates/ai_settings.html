@@ -1,0 +1,4 @@
+{% extends "base.html" %}
+{% block title %}AI settings{% endblock %}
+{% block head %}{% endblock %}
+{% block content %}<h1>Local AI drafting</h1><p><a href="/">Back to dashboard</a></p><p>Optional Ollama provider. Transcript text is sent to the deployment-configured endpoint only when you request AI suggestions. Use a trusted local model. Leave blank to disable.</p><form method="post"><input type="hidden" name="csrf" value="{{csrf()}}"><label>Installed model <input name="model" maxlength="128" value="{{model}}"></label><button>Save settings</button></form>{% endblock %}

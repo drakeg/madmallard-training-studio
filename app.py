@@ -4,7 +4,7 @@ from drafting import cues_from_srt
 from ai_drafting import suggest
 from contextlib import closing
 from werkzeug.security import generate_password_hash, check_password_hash
-from flask import Flask, request, redirect, abort, render_template_string, Response, session, send_file
+from flask import Flask, request, redirect, abort, render_template, Response, session, send_file
 app = Flask(__name__)
 app.config['MAX_CONTENT_LENGTH'] = 1024 * 1024
 def database_path():
@@ -20,7 +20,7 @@ def db():
     c.execute('CREATE TABLE IF NOT EXISTS owner (id INTEGER PRIMARY KEY CHECK(id=1), username TEXT NOT NULL, password_hash TEXT NOT NULL)')
     c.execute('CREATE TABLE IF NOT EXISTS recordings (id INTEGER PRIMARY KEY, name TEXT NOT NULL, media BLOB NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)')
     c.execute('CREATE TABLE IF NOT EXISTS brands (id INTEGER PRIMARY KEY, organization TEXT NOT NULL, portal TEXT NOT NULL, primary_color TEXT NOT NULL)')
-    c.execute("INSERT OR IGNORE INTO brands VALUES (1,'Mad Mallard','Training Studio','#173d35')")
+    c.execute("INSERT OR IGNORE INTO brands VALUES (1,'Your organization','Training Studio','#173d35')")
     c.execute('CREATE TABLE IF NOT EXISTS approval_brands (revision INTEGER PRIMARY KEY, brand INTEGER NOT NULL)')
     c.execute('CREATE TABLE IF NOT EXISTS transcripts (recording INTEGER PRIMARY KEY, body TEXT NOT NULL)')
     c.execute("CREATE TABLE IF NOT EXISTS transcription_jobs (recording INTEGER PRIMARY KEY, status TEXT NOT NULL, error TEXT, token TEXT, lease_until INTEGER)")
@@ -45,7 +45,7 @@ def csrf():
 def security_context():
     with closing(db()) as c:
         brand = current_brand(c)
-    return {'csrf': csrf, 'brand': brand}
+    return {'csrf': csrf, 'brand': brand, 'demo': demo_mode()}
 
 @app.before_request
 def protect():
@@ -59,12 +59,11 @@ def protect():
         abort(403)
     if demo_mode():
         return
-    if request.endpoint in ('health', 'login', 'setup'):
+    if request.endpoint in ('health', 'login', 'setup', 'static'):
         return
     if not session.get('owner'):
         return redirect('/login')
 
-AUTH = """<!doctype html><html lang="en"><meta charset="utf-8"><title>{{brand[2]}} | Owner access</title><h1>{{brand[1]}} — {{ heading }}</h1><p>{{ message }}</p><form method="post"><input type="hidden" name="csrf" value="{{ csrf() }}"><label>Username <input name="username" required maxlength="80" autocomplete="username"></label><label>Password <input type="password" name="password" required maxlength="256"></label>{% if setup %}<label>Setup token <input type="password" name="token" required></label>{% endif %}<button>Continue</button></form></html>"""
 
 @app.route('/setup', methods=['GET','POST'])
 def setup():
@@ -84,7 +83,7 @@ def setup():
         except sqlite3.IntegrityError:
             return redirect('/login')
         return redirect('/login')
-    return render_template_string(AUTH, heading='Create owner account', message='Use the setup token from your deployment configuration.', setup=True)
+    return render_template("auth.html", heading='Create owner account', message='Use the setup token from your deployment configuration.', setup=True)
 
 @app.route('/login', methods=['GET','POST'])
 def login():
@@ -97,15 +96,14 @@ def login():
             session.clear()
             session['owner'] = True
             return redirect('/')
-        return render_template_string(AUTH,heading='Owner login',message='Invalid credentials.',setup=False),401
-    return render_template_string(AUTH,heading='Owner login',message='',setup=False)
+        return render_template("auth.html",heading='Owner login',message='Invalid credentials.',setup=False),401
+    return render_template("auth.html",heading='Owner login',message='',setup=False)
 
 @app.post('/logout')
 def logout():
     session.clear()
     return redirect('/login')
 
-PAGE = """<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>{{brand[2]}}</title><style>body{font:18px system-ui;max-width:850px;margin:3rem auto;padding:1rem;background:#f6f4ed;color:{{brand[3]}}}textarea,input{width:100%;font:inherit}button{padding:.7rem}article{border-top:1px solid;padding:1rem 0}</style><h1>{{brand[2]}}</h1><p>{{brand[1]}}</p>{% if demo %}<p role="alert"><strong>Temporary public demo:</strong> use fictional data only. Records are shared and may disappear at any time.</p>{% endif %}{% if not demo %}<form method="post" action="/logout"><input type="hidden" name="csrf" value="{{ csrf() }}"><button>Sign out</button></form>{% endif %}{% if not demo %}<p><a href="/recordings">Recording library</a> · <a href="/branding">Branding Studio</a> · <a href="/settings/ai">AI settings</a></p>{% endif %}<p>Draft, approve, and export a consistent procedure.</p><form method="post" action="/draft"><input type="hidden" name="csrf" value="{{ csrf() }}"><label>Procedure title<input name="title" required maxlength="120"></label><label>Steps (one per line; include source timestamps)<textarea name="steps" rows="8" required></textarea></label><button>Save new revision</button></form>{% for id,title,steps,approved,procedure,latest,current in rows %}<article><h2>{{title}} · Revision {{id}}</h2><p>Procedure {{procedure}} · {% if approved and id==current %}Current approved{% elif approved %}Historical approved{% elif id==latest %}Pending approval{% else %}Superseded draft{% endif %}</p>{% if id==latest %}<p><a href="/revisions/{{id}}/edit">Create corrected revision</a></p>{% endif %}<ol>{% for step in steps %}<li>{{step}}</li>{% endfor %}</ol>{% if approved %}<a href="/export/{{id}}/checklist">Checklist</a> · <a href="/export/{{id}}/diagram">Mermaid source</a>{% elif id==latest %}<form method="post" action="/approve/{{id}}"><input type="hidden" name="csrf" value="{{ csrf() }}"><button>Approve this revision</button></form>{% endif %}</article>{% endfor %}</html>"""
 @app.get('/')
 def index():
     with closing(db()) as c, c:
@@ -113,7 +111,7 @@ def index():
           (SELECT MAX(revision) FROM revision_history WHERE procedure_id=h.procedure_id),
           (SELECT MAX(x.id) FROM revisions x JOIN revision_history y ON y.revision=x.id WHERE y.procedure_id=h.procedure_id AND x.approved=1)
           FROM revisions r JOIN revision_history h ON h.revision=r.id ORDER BY h.procedure_id DESC,r.id DESC""")]
-    return render_template_string(PAGE, rows=rows, demo=os.getenv('VERCEL') == '1')
+    return render_template("dashboard.html", rows=rows, demo=os.getenv('VERCEL') == '1')
 @app.post('/draft')
 def draft():
     title = request.form.get('title','').strip()
@@ -181,7 +179,6 @@ def health():
     with closing(db()) as c, c: c.execute('SELECT 1')
     return {'status':'ok'}
 
-RECORDINGS = """<!doctype html><html lang="en"><meta charset="utf-8"><title>{{brand[2]}} | Recordings</title><h1>{{brand[1]}} — Recording library</h1><p><a href="/">Back to procedures</a></p><p>Local recordings only. Maximum 50 MiB per file. Local transcription requires a configured Whisper model.</p><form method="post" enctype="multipart/form-data"><input type="hidden" name="csrf" value="{{ csrf() }}"><label>Audio or video <input type="file" name="recording" accept=".wav,.mp3,.m4a,.mp4,.webm,.ogg,.flac" required></label><button>Upload recording</button></form><ul>{% for id,name,size,created in rows %}<li><a href="/recordings/{{id}}">{{name}}</a> ({{size}} bytes) — {{created}} UTC · <a href="/recordings/{{id}}/transcript">Transcript</a></li>{% endfor %}</ul></html>"""
 MAX_RECORDING = 50 * 1024 * 1024
 MAX_LIBRARY = 500 * 1024 * 1024
 
@@ -204,7 +201,7 @@ def recordings():
         return redirect('/recordings')
     with closing(db()) as c:
         rows=c.execute('SELECT id,name,length(media),created_at FROM recordings ORDER BY id DESC').fetchall()
-    return render_template_string(RECORDINGS,rows=rows)
+    return render_template("recordings.html",rows=rows)
 
 @app.get('/recordings/<int:i>')
 def recording_download(i):
@@ -219,7 +216,6 @@ def recording_download(i):
 def current_brand(c):
     return c.execute('SELECT id,organization,portal,primary_color FROM brands ORDER BY id DESC LIMIT 1').fetchone()
 
-BRANDING = """<!doctype html><html lang="en"><meta charset="utf-8"><title>Branding Studio</title><h1>Branding Studio</h1><p><a href="/">Back to dashboard</a></p><p>Brand revision {{brand[0]}}. Existing approved exports retain their original brand.</p><form method="post"><input type="hidden" name="csrf" value="{{csrf()}}"><p><label>Organization <input name="organization" maxlength="100" required value="{{brand[1]}}"></label></p><p><label>Portal name <input name="portal" maxlength="100" required value="{{brand[2]}}"></label></p><p><label>Primary color <input type="color" name="primary_color" value="{{brand[3]}}"></label></p><button>Save brand revision</button></form><h2 style="color:{{brand[3]}}">{{brand[2]}}</h2><p>{{brand[1]}}</p></html>"""
 
 @app.route('/branding', methods=['GET','POST'])
 def branding():
@@ -234,7 +230,7 @@ def branding():
         with closing(db()) as c, c:
             c.execute('INSERT INTO brands(organization,portal,primary_color) VALUES (?,?,?)',(org,portal,color))
         return redirect('/branding')
-    return render_template_string(BRANDING)
+    return render_template("branding.html")
 
 
 @app.route('/recordings/<int:i>/transcript', methods=['GET','POST'])
@@ -249,7 +245,7 @@ def recording_transcript(i):
         return redirect(request.path)
     with closing(db()) as c:
         job=c.execute('SELECT status,error FROM transcription_jobs WHERE recording=?',(i,)).fetchone()
-    return render_template_string("""<!doctype html><html lang="en"><meta charset="utf-8"><title>Transcript</title>{% if job and job[0] in ('queued','running') and not saved %}<meta http-equiv="refresh" content="5">{% endif %}<h1>{{brand[1]}} — {{name}}</h1><a href="/recordings">Recordings</a>{% if saved %}<p>Complete · <a href="/recordings/{{i}}/draft">Create procedure from transcript</a></p><pre style="white-space:pre-wrap">{{saved[0]}}</pre>{% else %}{% if job %}<p role="status">{{job[0]|capitalize}}</p>{% if job[1] %}<p role="alert">{{job[1]}}</p>{% endif %}{% endif %}{% if not job or job[0]=='failed' %}<form method="post"><input type="hidden" name="csrf" value="{{csrf()}}"><button>{{'Retry transcription' if job else 'Transcribe locally'}}</button></form>{% else %}<p>You can leave this page. Processing requires the local worker.</p>{% endif %}{% endif %}</html>""",name=row[0],saved=saved,job=job,i=i)
+    return render_template("transcript.html",name=row[0],saved=saved,job=job,i=i)
 
 
 @app.route('/recordings/<int:i>/draft', methods=['GET','POST'])
@@ -285,7 +281,7 @@ def source_draft(i):
             revision=c.execute('INSERT INTO revisions(title,steps) VALUES (?,?)',(title,json.dumps(steps))).lastrowid
             c.execute('INSERT INTO revision_sources VALUES (?,?,?)',(revision,i,json.dumps(sources)))
         return redirect('/')
-    return render_template_string("""<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Source-linked draft</title><style>body{font:16px system-ui;max-width:850px;margin:2rem auto;padding:1rem}textarea{display:block;width:100%;margin:.5rem 0 1rem}fieldset{margin:1rem 0}</style><h1>Create procedure</h1><p><a href="/recordings/{{i}}/transcript">Back to transcript</a></p><p>Select up to 15 source cues and rewrite them as actionable instructions. Review all relevant cues before saving. AI suggestions, when requested, are unverified and must be checked against the source.</p>{% if error %}<p role="alert">{{error}}</p>{% endif %}{% if enabled %}<form method="post"><input type="hidden" name="csrf" value="{{csrf()}}"><button name="action" value="suggest">Generate local AI suggestions</button></form>{% endif %}<form method="post"><input type="hidden" name="csrf" value="{{csrf()}}"><label>Title <input name="title" required maxlength="120" value="{{name[:120]}}"></label>{% for start,end,content in cues %}<fieldset><legend>{{start}} – {{end}}</legend><p>{{content}}</p><label><input type="checkbox" name="cue" value="{{loop.index0}}" {% if loop.index0 in suggestions %}checked{% endif %}> Include as step</label><label>Instruction<textarea name="step_{{loop.index0}}" maxlength="500">{{suggestions.get(loop.index0,content[:500])}}</textarea></label></fieldset>{% endfor %}<button>Save unapproved draft</button></form></html>""",i=i,name=row[0],cues=cues,suggestions=suggestions,error=error,enabled=bool(config and config[0]))
+    return render_template("source_draft.html",i=i,name=row[0],cues=cues,suggestions=suggestions,error=error,enabled=bool(config and config[0]))
 
 
 @app.route('/revisions/<int:i>/edit', methods=['GET','POST'])
@@ -312,7 +308,7 @@ def edit_revision(i):
             c.execute('INSERT INTO revision_history VALUES (?,?,?)',(new_id,procedure,i))
             if source: c.execute('INSERT INTO revision_sources VALUES (?,?,?)',(new_id,*source))
             return redirect('/')
-    return render_template_string("""<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Edit procedure</title><style>body{font:16px system-ui;max-width:800px;margin:2rem auto;padding:1rem}textarea{display:block;width:100%;margin:.5rem 0 1rem}input{max-width:100%}</style><h1>Correct procedure</h1><p><a href="/">Back to dashboard</a></p><p>Based on revision {{i}}. Saving creates a new unapproved revision. Existing approved exports remain unchanged. Step order and source references are preserved.</p><form method="post"><input type="hidden" name="csrf" value="{{csrf()}}"><label>Title <input name="title" required maxlength="120" value="{{title}}"></label>{% for step in steps %}<p><label>Step {{loop.index}}<textarea name="step" required maxlength="500" rows="3">{{step}}</textarea></label>{% if cues %}<small>Source: {{cues[loop.index0][0]}} – {{cues[loop.index0][1]}} · {{cues[loop.index0][2]}}</small>{% endif %}</p>{% endfor %}<h2>Exceptions and decisions</h2><p>Up to three exceptions. Check the condition before the selected step. If true, follow the exception action and stop the normal procedure. Leave unused rows blank.</p><input type="hidden" name="exceptions_present" value="1">{% for rule in rules %}<fieldset><legend>Exception {{loop.index}}</legend><label>Before step <select name="exception_step"><option value="">Unused</option>{% for step in steps %}<option value="{{loop.index0}}" {% if rule and rule[0]==loop.index0 %}selected{% endif %}>{{loop.index}}: {{step[:80]}}</option>{% endfor %}</select></label><label>Condition<textarea name="exception_condition" maxlength="200" rows="2">{{rule[1] if rule else ''}}</textarea></label><label>Action<textarea name="exception_action" maxlength="500" rows="3">{{rule[2] if rule else ''}}</textarea></label></fieldset>{% endfor %}<button>Save corrected draft</button></form></html>""",i=i,title=title,steps=steps,cues=json.loads(source[1]) if source else None,rules=exceptions+[None]*(3-len(exceptions)))
+    return render_template("edit_revision.html",i=i,title=title,steps=steps,cues=json.loads(source[1]) if source else None,rules=exceptions+[None]*(3-len(exceptions)))
 
 
 # The deployment operator controls the network destination, not browser input.
@@ -328,7 +324,7 @@ def ai_settings():
             c.execute('INSERT INTO ai_settings VALUES (1,?) ON CONFLICT(id) DO UPDATE SET model=excluded.model',(model,))
             return redirect('/settings/ai')
         row=c.execute('SELECT model FROM ai_settings WHERE id=1').fetchone()
-    return render_template_string("""<!doctype html><html lang="en"><meta charset="utf-8"><title>AI settings</title><h1>Local AI drafting</h1><p><a href="/">Back to dashboard</a></p><p>Optional Ollama provider. Transcript text is sent to the deployment-configured endpoint only when you request AI suggestions. Use a trusted local model. Leave blank to disable.</p><form method="post"><input type="hidden" name="csrf" value="{{csrf()}}"><label>Installed model <input name="model" maxlength="128" value="{{model}}"></label><button>Save settings</button></form></html>""",model=row[0] if row else '')
+    return render_template("ai_settings.html",model=row[0] if row else '')
 
 
 
