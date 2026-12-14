@@ -21,3 +21,5 @@
 - Structured exceptions (in review): revisioned stop rules, checklist and Mermaid source branches, regression tests.
 
 - UX/UI overhaul (in review): shared templates and navigation, responsive workspace, dashboard summaries, recording cards, brand preview and accessible form styles. Next: browser visual QA, workflow usability and customer logo assets.
+
+- Handbook identity refinement (in review): procedure register, draft worksheet, editorial typography, source cue annotations, shared design contract.

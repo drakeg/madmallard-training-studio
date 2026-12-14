@@ -4,3 +4,5 @@ Build, deploy, test, fix and iterate. Preserve data; use independent PRs and fre
 White-label release requirement: keep one validated, versioned customer brand profile across portal and renderers. Never expose upstream tool branding unnecessarily; retain all required license/NOTICE and attribution obligations. New renderers must accept the same approved procedure and brand snapshot and include regression coverage. No hardcoded Mad Mallard branding in customer exports.
 
 UI changes must preserve customer branding, use shared templates and stylesheet, avoid generic decorative dashboards, maintain keyboard navigation and responsive layouts, and verify real workflows and browser rendering.
+
+Follow DESIGN.md and apply Mad Mallard Avoid AI Design to frontend changes. Preserve functionality and customer branding; document actual visual QA evidence.
