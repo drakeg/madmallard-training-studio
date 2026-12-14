@@ -49,3 +49,6 @@ Corrected revisions support up to three conditional stop rules. Evaluate each co
 
 ## Workspace interface
 A shared, responsive application shell and locally served stylesheet cover the dashboard, recordings, transcript, procedure editors, branding, AI settings and authentication. The saved customer accent is used throughout. No third-party font or CSS network dependency. Existing brand snapshots are preserved; new installations use a neutral organization name.
+
+## Administration
+Sign in as the owner and select Admin console (/admin) to manage branding, local AI configuration and the owner account, and inspect workspace activity. Staff roles and hosted authentication remain planned. Public demos deliberately disable privileged administration.

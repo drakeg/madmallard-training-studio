@@ -195,6 +195,16 @@ class Workflow(unittest.TestCase):
             self.assertEqual(response.status_code,200)
         with patch.dict('os.environ',{'TRAINING_SETUP_TOKEN':'test-token'}):
             self.assertIn(b'studio.css',self.client.get('/login',follow_redirects=True).data)
+    def test_admin_console(self):
+        self.assertIn(b'Manage branding',self.client.get('/admin').data)
+        self.assertIn(b'Configure AI',self.client.get('/admin').data)
+        self.assertIn(b'Admin console',self.client.get('/').data)
+        anonymous=app.app.test_client()
+        self.assertEqual(anonymous.get('/admin').status_code,302)
+        self.assertEqual(anonymous.get('/admin/account').status_code,302)
+        with patch.dict('os.environ',{'VERCEL':'1'}):
+            self.assertEqual(self.client.get('/admin').status_code,404)
+            self.assertEqual(self.client.get('/admin/account').status_code,404)
     def test_vercel_database_path(self):
         with patch.dict('os.environ', {'VERCEL':'1','TRAINING_DB':'/data/training.sqlite3'}, clear=True):
             self.assertEqual(app.database_path(), '/tmp/training.sqlite3')
