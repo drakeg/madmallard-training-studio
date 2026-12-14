@@ -43,3 +43,6 @@ Choose Create corrected revision on the latest version of a procedure. The saved
 
 ## Optional local AI drafting
 Install and run Ollama separately with a suitable model. In AI settings, enter the installed model name; leave it blank to disable. The deployment operator configures the trusted provider URL with `OLLAMA_URL` (host default: http://127.0.0.1:11434; Docker Desktop default: http://host.docker.internal:11434). For Linux containers configure a reachable trusted endpoint explicitly. Only transcript text is submitted when an owner requests suggestions. The provider must support Ollama chat JSON output. Suggestions are bounded and source indices validated; factual correctness still requires human review. Nothing is saved or approved until explicitly submitted. The request is synchronous with a 90-second socket timeout; long transcripts can use manual cue selection. No automatic model download or paid provider.
+
+## Procedure exceptions
+Corrected revisions support up to three conditional stop rules. Evaluate each condition before its selected step; if true, perform the exception action and stop the normal procedure. Approved checklist and Mermaid source exports include these rules. Arbitrary branching and resume destinations are not yet supported.

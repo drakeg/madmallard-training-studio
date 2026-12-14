@@ -17,3 +17,5 @@
 - Procedure revision lifecycle (merged): stable identity, parent links, corrections, latest-only approval and preserved historical exports.
 
 - Sprint 2 local AI drafting (in review): optional Ollama adapter, database-backed model settings, validated suggestions and manual review. Next: real-model verification and decisions/exceptions.
+
+- Structured exceptions (in review): revisioned stop rules, checklist and Mermaid source branches, regression tests.

@@ -166,6 +166,24 @@ class Workflow(unittest.TestCase):
             self.assertIn(b'Provider unavailable',self.post('/recordings/1/draft',{'action':'suggest'}).data)
         with patch.dict('os.environ',{'VERCEL':'1'}):
             self.assertEqual(self.client.get('/settings/ai').status_code,404)
+    def test_exception_revision(self):
+        self.post('/draft',{'title':'Arrival','steps':'Check booking\nPrepare packet'})
+        self.post('/approve/1')
+        original=self.client.get('/export/1/checklist').data
+        data={'title':'Arrival','step':['Check booking','Prepare packet'],'exceptions_present':'1','exception_step':['0','1'],'exception_condition':['No booking','Packet missing'],'exception_action':['Contact manager','Prepare replacement']}
+        self.assertEqual(self.post('/revisions/1/edit',data).status_code,302)
+        self.assertEqual(self.client.get('/export/2/diagram').status_code,404)
+        self.assertEqual(self.post('/approve/2').status_code,302)
+        self.assertIn(b'If No booking, then Contact manager',self.client.get('/export/2/checklist').data)
+        graph=self.client.get('/export/2/diagram').data
+        for edge in [b'Brand --> D0_0',b'D0_0 -->|No| S0',b'S0 --> D1_0',b'E0_0 --> STOP']:
+            self.assertIn(edge,graph)
+        self.assertEqual(self.client.get('/export/1/checklist').data,original)
+        self.assertIn(b'Packet missing',self.client.get('/revisions/2/edit').data)
+        data['exception_step']=['99','1']
+        self.assertEqual(self.post('/revisions/2/edit',data).status_code,400)
+        data['exception_step']=['0','0'];data['exception_condition']=['No booking','no booking']
+        self.assertEqual(self.post('/revisions/2/edit',data).status_code,400)
     def test_vercel_database_path(self):
         with patch.dict('os.environ', {'VERCEL':'1','TRAINING_DB':'/data/training.sqlite3'}, clear=True):
             self.assertEqual(app.database_path(), '/tmp/training.sqlite3')
