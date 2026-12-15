@@ -1,13 +1,19 @@
-import tempfile, unittest, io
+import os, tempfile, unittest, io
+from contextlib import closing
 from unittest.mock import patch
 from pathlib import Path
 import app
+import database
 import worker
 class Workflow(unittest.TestCase):
     def setUp(self):
         self.tmp=tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         app.DB=str(Path(self.tmp.name)/'test.db')
+        if database.database_url():  # Postgres run: start each test from an empty schema
+            with closing(database.PostgresConnection(database.database_url())) as c, c:
+                c.execute('DROP SCHEMA public CASCADE'); c.execute('CREATE SCHEMA public')
+            database._pg_ready.clear()
         self.client=app.app.test_client()
         with self.client.session_transaction() as s:
             s['owner']=True
@@ -31,7 +37,8 @@ class Workflow(unittest.TestCase):
         self.client=app.app.test_client()
         self.assertEqual(self.client.get('/').status_code,302)
         self.assertEqual(self.client.post('/draft',data={}).status_code,403)
-        with patch.dict('os.environ', {}, clear=True):
+        keep={k:os.environ[k] for k in ('DATABASE_URL','POSTGRES_URL') if k in os.environ}
+        with patch.dict('os.environ', keep, clear=True):
             self.assertEqual(self.client.get('/setup').status_code,200)
             with self.client.session_transaction() as s: token=s['csrf']
             data={'csrf':token,'username':'not-an-email','password':'long-password-123'}
@@ -213,4 +220,11 @@ class Workflow(unittest.TestCase):
             self.assertEqual(app.database_path(), '/data/training.sqlite3')
         with patch.dict('os.environ', {}, clear=True):
             self.assertEqual(app.database_path(), 'training.sqlite3')
+    def test_postgres_url_selection(self):
+        with patch.dict('os.environ', {}, clear=True):
+            self.assertIsNone(database.database_url())
+        with patch.dict('os.environ', {'POSTGRES_URL':'postgres://b'}, clear=True):
+            self.assertEqual(database.database_url(), 'postgres://b')
+        with patch.dict('os.environ', {'DATABASE_URL':'postgres://a','POSTGRES_URL':'postgres://b'}, clear=True):
+            self.assertEqual(database.database_url(), 'postgres://a')
 if __name__=='__main__': unittest.main()
