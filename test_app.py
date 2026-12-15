@@ -31,12 +31,12 @@ class Workflow(unittest.TestCase):
         self.client=app.app.test_client()
         self.assertEqual(self.client.get('/').status_code,302)
         self.assertEqual(self.client.post('/draft',data={}).status_code,403)
-        with patch.dict('os.environ', {'TRAINING_SETUP_TOKEN':'test-setup'}, clear=True):
+        with patch.dict('os.environ', {}, clear=True):
             self.assertEqual(self.client.get('/setup').status_code,200)
             with self.client.session_transaction() as s: token=s['csrf']
-            data={'csrf':token,'username':'owner','password':'long-password-123','token':'wrong'}
-            self.assertEqual(self.client.post('/setup',data=data).status_code,403)
-            data['token']='test-setup'
+            data={'csrf':token,'username':'not-an-email','password':'long-password-123'}
+            self.assertEqual(self.client.post('/setup',data=data).status_code,400)
+            data['username']='Owner@Example.com'
             self.assertEqual(self.client.post('/setup',data=data).status_code,302)
             self.assertEqual(self.client.get('/setup').status_code,302)
             self.assertEqual(self.client.post('/login',data=data).status_code,302)
@@ -193,7 +193,7 @@ class Workflow(unittest.TestCase):
         self.client=app.app.test_client()
         with self.client.get('/static/studio.css') as response:
             self.assertEqual(response.status_code,200)
-        with patch.dict('os.environ',{'TRAINING_SETUP_TOKEN':'test-token'}):
+        with patch.dict('os.environ',{}):
             self.assertIn(b'studio.css',self.client.get('/login',follow_redirects=True).data)
     def test_admin_console(self):
         self.assertIn(b'Manage branding',self.client.get('/admin').data)
