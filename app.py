@@ -70,20 +70,17 @@ def setup():
     if demo_mode(): abort(404)
     with closing(db()) as c, c:
         if c.execute('SELECT 1 FROM owner').fetchone(): return redirect('/login')
-    token = os.getenv('TRAINING_SETUP_TOKEN')
-    if not token: return 'Set TRAINING_SETUP_TOKEN before owner registration.', 503
     if request.method == 'POST':
-        if not hmac.compare_digest(token.encode(), request.form.get('token','').encode()): abort(403)
-        username = request.form.get('username','').strip()
+        username = request.form.get('username','').strip().lower()
         password = request.form.get('password','')
-        if not 1 <= len(username) <= 80 or not 12 <= len(password) <= 256: abort(400)
+        if not 3 <= len(username) <= 80 or '@' not in username or not 12 <= len(password) <= 256: abort(400)
         try:
             with closing(db()) as c, c:
                 c.execute('INSERT INTO owner VALUES (1,?,?)',(username,generate_password_hash(password)))
         except sqlite3.IntegrityError:
             return redirect('/login')
         return redirect('/login')
-    return render_template("auth.html", heading='Create owner account', message='Use the setup token from your deployment configuration.', setup=True)
+    return render_template("auth.html", heading='Create owner account', message='No admin exists yet. Enter your email and a password of at least 12 characters to create the admin account.', setup=True)
 
 @app.route('/login', methods=['GET','POST'])
 def login():
@@ -92,7 +89,7 @@ def login():
         owner = c.execute('SELECT username,password_hash FROM owner WHERE id=1').fetchone()
     if not owner: return redirect('/setup')
     if request.method == 'POST':
-        if request.form.get('username') == owner[0] and check_password_hash(owner[1],request.form.get('password','')):
+        if request.form.get('username','').strip().lower() == owner[0].lower() and check_password_hash(owner[1],request.form.get('password','')):
             session.clear()
             session['owner'] = True
             return redirect('/')
