@@ -57,9 +57,7 @@ class Workflow(unittest.TestCase):
         with patch.object(app,'MAX_LIBRARY',7):
             self.assertEqual(self.post('/recordings',{'recording':(io.BytesIO(b'a'),'extra.wav')}).status_code,413)
         with patch.dict('os.environ',{'VERCEL':'1'}):
-            self.assertEqual(self.client.get('/recordings').status_code,404)
-            self.assertEqual(self.client.get('/recordings/1').status_code,404)
-            self.assertEqual(self.post('/recordings',{'recording':(io.BytesIO(b'a'),'demo.wav')}).status_code,404)
+            self.assertEqual(self.client.get('/recordings').status_code,200)
         self.client=app.app.test_client()
         self.assertEqual(self.client.get('/recordings/1').status_code,302)
         self.assertEqual(self.client.get('/recordings').status_code,302)
@@ -76,7 +74,7 @@ class Workflow(unittest.TestCase):
         self.assertEqual(self.client.get('/export/1/checklist').data,before)
         self.assertEqual(self.post('/branding',{'organization':'Bad','portal':'Bad','primary_color':'#ffffff'}).status_code,400)
         with patch.dict('os.environ',{'VERCEL':'1'}):
-            self.assertEqual(self.client.get('/branding').status_code,404)
+            self.assertEqual(self.client.get('/branding').status_code,200)
         self.client=app.app.test_client()
         self.assertEqual(self.client.get('/branding').status_code,302)
     def test_transcription(self):
@@ -88,7 +86,7 @@ class Workflow(unittest.TestCase):
         self.assertFalse(worker.run_one())
         self.assertIn(b'Check reservation',self.client.get('/recordings/1/transcript').data)
         with patch.dict('os.environ',{'VERCEL':'1'}):
-            self.assertEqual(self.client.get('/recordings/1/transcript').status_code,404)
+            self.assertEqual(self.client.get('/recordings/1/transcript').status_code,200)
     def test_transcription_retry_and_expired_lease(self):
         self.post('/recordings',{'recording':(io.BytesIO(b'example'),'sample.wav')})
         self.post('/recordings/1/transcript')
@@ -119,7 +117,7 @@ class Workflow(unittest.TestCase):
         self.assertIn(b'Verify reservation',body)
         self.assertIn(b'00:00:01,000 - 00:00:03,000',body)
         with patch.dict('os.environ',{'VERCEL':'1'}):
-            self.assertEqual(self.client.get('/recordings/1/draft').status_code,404)
+            self.assertEqual(self.client.get('/recordings/1/draft').status_code,200)
     def test_revision_history(self):
         self.post('/draft',{'title':'Arrival','steps':'Check reservation'})
         self.post('/approve/1')
@@ -165,7 +163,7 @@ class Workflow(unittest.TestCase):
         with patch.object(app,'suggest',side_effect=ValueError('Provider unavailable')):
             self.assertIn(b'Provider unavailable',self.post('/recordings/1/draft',{'action':'suggest'}).data)
         with patch.dict('os.environ',{'VERCEL':'1'}):
-            self.assertEqual(self.client.get('/settings/ai').status_code,404)
+            self.assertEqual(self.client.get('/settings/ai').status_code,200)
     def test_exception_revision(self):
         self.post('/draft',{'title':'Arrival','steps':'Check booking\nPrepare packet'})
         self.post('/approve/1')
@@ -203,13 +201,14 @@ class Workflow(unittest.TestCase):
         self.assertEqual(anonymous.get('/admin').status_code,302)
         self.assertEqual(anonymous.get('/admin/account').status_code,302)
         with patch.dict('os.environ',{'VERCEL':'1'}):
-            self.assertEqual(self.client.get('/admin').status_code,404)
-            self.assertEqual(self.client.get('/admin/account').status_code,404)
+            self.assertEqual(self.client.get('/admin').status_code,200)
+            self.assertEqual(app.app.test_client().get('/admin').status_code,302)
     def test_vercel_database_path(self):
         with patch.dict('os.environ', {'VERCEL':'1','TRAINING_DB':'/data/training.sqlite3'}, clear=True):
             self.assertEqual(app.database_path(), '/tmp/training.sqlite3')
-            self.assertEqual(self.client.get('/').status_code, 200)
-            self.assertIn(b'Temporary public demo', self.client.get('/').data)
+            anonymous=app.app.test_client()
+            self.assertEqual(anonymous.get('/').status_code, 302)
+            self.assertNotIn(b'demo', anonymous.get('/login',follow_redirects=True).data.lower())
         with patch.dict('os.environ', {'TRAINING_DB':'/data/training.sqlite3'}, clear=True):
             self.assertEqual(app.database_path(), '/data/training.sqlite3')
         with patch.dict('os.environ', {}, clear=True):
