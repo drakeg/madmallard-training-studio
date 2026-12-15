@@ -1,5 +1,5 @@
 # Mad Mallard Training Studio
-[![Python](https://img.shields.io/badge/Python-3.15-blue?logo=python)](https://python.org/) [![Flask](https://img.shields.io/badge/Flask-web-black?logo=flask)](https://flask.palletsprojects.com/) [![SQLite](https://img.shields.io/badge/SQLite-storage-blue?logo=sqlite)](https://sqlite.org/) [![Docker](https://img.shields.io/badge/Docker-Compose-blue?logo=docker)](https://docs.docker.com/compose/)
+[![Python](https://img.shields.io/badge/Python-3.15-blue?logo=python)](https://python.org/) [![Flask](https://img.shields.io/badge/Flask-web-black?logo=flask)](https://flask.palletsprojects.com/) [![SQLite](https://img.shields.io/badge/SQLite-storage-blue?logo=sqlite)](https://sqlite.org/) [![Postgres](https://img.shields.io/badge/Postgres-Neon-blue?logo=postgresql)](https://neon.com/) [![Docker](https://img.shields.io/badge/Docker-Compose-blue?logo=docker)](https://docs.docker.com/compose/)
 
 [![CI](https://github.com/drakeg/madmallard-training-studio/actions/workflows/ci.yml/badge.svg)](https://github.com/drakeg/madmallard-training-studio/actions/workflows/ci.yml) [![License](https://img.shields.io/github/license/drakeg/madmallard-training-studio)](LICENSE) [![Issues](https://img.shields.io/github/issues/drakeg/madmallard-training-studio)](https://github.com/drakeg/madmallard-training-studio/issues) [![PRs](https://img.shields.io/github/issues-pr/drakeg/madmallard-training-studio)](https://github.com/drakeg/madmallard-training-studio/pulls)
 
@@ -12,10 +12,10 @@ Run `docker compose up --build -d` and open http://localhost:8098. Data persists
 
 Try a fictional late arrival: check reservation, confirm assigned site, place welcome packet in lockbox, record handoff. Approve before exporting.
 
-Tests: `python -m unittest -v` after installing requirements. See SPRINTS.md, BACKLOG.md and THIRD_PARTY.md. MIT original code.
+Tests: `python -m unittest -v` after installing requirements (SQLite); set `DATABASE_URL` to an empty, disposable Postgres database to run them against Postgres — the tests drop its `public` schema. See SPRINTS.md, BACKLOG.md and THIRD_PARTY.md. MIT original code.
 
 ## Vercel
-Vercel runs the full app with owner setup, login and every page. It uses `/tmp/training.sqlite3` (ignoring `TRAINING_DB`), which is instance-local and resets when Vercel recycles the instance, so data and the owner account do not persist there yet. Set a stable `TRAINING_SECRET`. Uploads are limited by Vercel's 4.5 MB request size, and transcription needs the worker, which does not run on Vercel. Docker keeps its persistent volume.
+Vercel runs the full app with owner setup, login and every page. Connect a Neon Postgres database (Vercel Storage → Neon); the app uses Postgres whenever `DATABASE_URL` or `POSTGRES_URL` is set, so data and the owner account persist. Tables are created on first request. Without either variable it falls back to `/tmp/training.sqlite3` (ignoring `TRAINING_DB`), which resets when Vercel recycles the instance. Set a stable `TRAINING_SECRET`. Uploads are limited by Vercel's 4.5 MB request size, and transcription needs the worker, which does not run on Vercel. Docker keeps its persistent volume.
 
 ## Owner setup (Docker)
 Set `TRAINING_SECRET` to a strong random value in `.env` before starting Compose (for example, `openssl rand -hex 32`). On first start, open the site: it sends you to `/setup`, where you enter your email and a password of at least 12 characters to create the admin account. No setup token is needed, so complete this step right after deploying. Credentials are hashed in SQLite; registration closes after the first account.

@@ -1,7 +1,8 @@
-"""Durable SQLite transcription queue; run separately from the web process."""
+"""Durable transcription queue (SQLite or Postgres); run separately from the web process."""
 import time
 import secrets
 from contextlib import closing
+import database
 from app import db
 from transcription import transcribe
 
@@ -12,7 +13,7 @@ def run_one(adapter=transcribe):
     now = int(time.time())
     token = secrets.token_hex(16)
     with closing(db()) as c, c:
-        c.execute('BEGIN IMMEDIATE')
+        database.begin_write(c)
         c.execute("UPDATE transcription_jobs SET status='failed',error='Worker interrupted; retry the job.', token=NULL WHERE status='running' AND lease_until<=?", (now,))
         row = c.execute("SELECT recording FROM transcription_jobs WHERE status='queued' ORDER BY recording LIMIT 1").fetchone()
         if not row:
@@ -32,7 +33,7 @@ def run_one(adapter=transcribe):
         with closing(db()) as c, c:
             changed = c.execute("UPDATE transcription_jobs SET status='complete',token=NULL WHERE recording=? AND token=?", (i,token)).rowcount
             if changed:
-                c.execute('INSERT OR IGNORE INTO transcripts VALUES (?,?)',(i,body))
+                c.execute('INSERT INTO transcripts VALUES (?,?) ON CONFLICT DO NOTHING',(i,body))
     return True
 
 

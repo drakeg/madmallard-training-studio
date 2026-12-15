@@ -1,8 +1,9 @@
-import os, sqlite3, json, html, secrets, hmac, io, re
+import os, json, html, secrets, hmac, io, re
 from pathlib import PurePath
 from drafting import cues_from_srt
 from ai_drafting import suggest
 from contextlib import closing
+import database
 from werkzeug.security import generate_password_hash, check_password_hash
 from flask import Flask, request, redirect, abort, render_template, Response, session, send_file
 app = Flask(__name__)
@@ -15,23 +16,7 @@ DB = database_path()
 app.secret_key = os.getenv('TRAINING_SECRET') or secrets.token_hex(32)
 app.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE='Lax', SESSION_COOKIE_SECURE=os.getenv('VERCEL') == '1')
 def db():
-    c = sqlite3.connect(DB)
-    c.execute('CREATE TABLE IF NOT EXISTS revisions (id INTEGER PRIMARY KEY, title TEXT NOT NULL, steps TEXT NOT NULL, approved INTEGER NOT NULL DEFAULT 0)')
-    c.execute('CREATE TABLE IF NOT EXISTS owner (id INTEGER PRIMARY KEY CHECK(id=1), username TEXT NOT NULL, password_hash TEXT NOT NULL)')
-    c.execute('CREATE TABLE IF NOT EXISTS recordings (id INTEGER PRIMARY KEY, name TEXT NOT NULL, media BLOB NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)')
-    c.execute('CREATE TABLE IF NOT EXISTS brands (id INTEGER PRIMARY KEY, organization TEXT NOT NULL, portal TEXT NOT NULL, primary_color TEXT NOT NULL)')
-    c.execute("INSERT OR IGNORE INTO brands VALUES (1,'Your organization','Training Studio','#173d35')")
-    c.execute('CREATE TABLE IF NOT EXISTS approval_brands (revision INTEGER PRIMARY KEY, brand INTEGER NOT NULL)')
-    c.execute('CREATE TABLE IF NOT EXISTS transcripts (recording INTEGER PRIMARY KEY, body TEXT NOT NULL)')
-    c.execute("CREATE TABLE IF NOT EXISTS transcription_jobs (recording INTEGER PRIMARY KEY, status TEXT NOT NULL, error TEXT, token TEXT, lease_until INTEGER)")
-    c.execute('CREATE TABLE IF NOT EXISTS revision_sources (revision INTEGER PRIMARY KEY, recording INTEGER NOT NULL, cues TEXT NOT NULL)')
-    c.execute('CREATE TABLE IF NOT EXISTS revision_history (revision INTEGER PRIMARY KEY, procedure_id INTEGER NOT NULL, parent INTEGER)')
-    c.execute('INSERT OR IGNORE INTO revision_history(revision,procedure_id) SELECT id,id FROM revisions')
-    c.execute('CREATE INDEX IF NOT EXISTS revision_history_procedure ON revision_history(procedure_id,revision)')
-    c.execute('CREATE TABLE IF NOT EXISTS ai_settings (id INTEGER PRIMARY KEY CHECK(id=1), model TEXT NOT NULL)')
-    c.execute('CREATE TABLE IF NOT EXISTS revision_exceptions (revision INTEGER PRIMARY KEY, rules TEXT NOT NULL)')
-    c.commit()
-    return c
+    return database.connect(DB)
 
 def csrf():
     if 'csrf' not in session:
@@ -69,7 +54,7 @@ def setup():
         try:
             with closing(db()) as c, c:
                 c.execute('INSERT INTO owner VALUES (1,?,?)',(username,generate_password_hash(password)))
-        except sqlite3.IntegrityError:
+        except database.IntegrityError:
             return redirect('/login')
         return redirect('/login')
     return render_template("auth.html", heading='Create owner account', message='No admin exists yet. Enter your email and a password of at least 12 characters to create the admin account.', setup=True)
@@ -106,19 +91,20 @@ def draft():
     steps = [s.strip() for s in request.form.get('steps','').splitlines() if s.strip()]
     if not title or len(title)>120 or not 1<=len(steps)<=15 or any(len(s)>500 for s in steps): abort(400)
     with closing(db()) as c, c:
-        c.execute('INSERT INTO revisions(title,steps) VALUES (?,?)',(title,json.dumps(steps)))
+        revision=c.execute('INSERT INTO revisions(title,steps) VALUES (?,?) RETURNING id',(title,json.dumps(steps))).fetchone()[0]
+        c.execute('INSERT INTO revision_history(revision,procedure_id) VALUES (?,?)',(revision,revision))
     return redirect('/')
 @app.post('/approve/<int:i>')
 def approve(i):
     with closing(db()) as c, c:
-        c.execute('BEGIN IMMEDIATE')
+        database.begin_write(c)
         row=c.execute('SELECT r.approved,h.procedure_id FROM revisions r JOIN revision_history h ON h.revision=r.id WHERE r.id=?',(i,)).fetchone()
         if not row: abort(404)
         if row[0]: return redirect('/')
         latest=c.execute('SELECT MAX(revision) FROM revision_history WHERE procedure_id=?',(row[1],)).fetchone()[0]
         if i!=latest: abort(409,'A newer draft exists. Approve the latest revision instead.')
         c.execute('UPDATE revisions SET approved=1 WHERE id=?',(i,))
-        c.execute('INSERT OR IGNORE INTO approval_brands VALUES (?,?)',(i,current_brand(c)[0]))
+        c.execute('INSERT INTO approval_brands VALUES (?,?) ON CONFLICT DO NOTHING',(i,current_brand(c)[0]))
     return redirect('/')
 @app.get('/export/<int:i>/<kind>')
 def export(i,kind):
@@ -182,7 +168,7 @@ def recordings():
         if not data: abort(400)
         if len(data)>MAX_RECORDING: abort(413)
         with closing(db()) as c, c:
-            c.execute('BEGIN IMMEDIATE')
+            database.begin_write(c)
             total = c.execute('SELECT COALESCE(SUM(length(media)),0) FROM recordings').fetchone()[0]
             if total+len(data)>MAX_LIBRARY: abort(413)
             c.execute('INSERT INTO recordings(name,media) VALUES (?,?)',(name,data))
@@ -229,7 +215,7 @@ def recording_transcript(i):
     if not row: abort(404)
     if request.method=='POST' and not saved:
         with closing(db()) as c, c:
-            c.execute("INSERT INTO transcription_jobs(recording,status) VALUES (?, 'queued') ON CONFLICT(recording) DO UPDATE SET status='queued',error=NULL,token=NULL,lease_until=NULL WHERE status='failed'",(i,))
+            c.execute("INSERT INTO transcription_jobs(recording,status) VALUES (?, 'queued') ON CONFLICT(recording) DO UPDATE SET status='queued',error=NULL,token=NULL,lease_until=NULL WHERE transcription_jobs.status='failed'",(i,))
         return redirect(request.path)
     with closing(db()) as c:
         job=c.execute('SELECT status,error FROM transcription_jobs WHERE recording=?',(i,)).fetchone()
@@ -266,7 +252,8 @@ def source_draft(i):
             if not 1<=len(step)<=500: abort(400)
             steps.append(step); sources.append(cues[n])
         with closing(db()) as c,c:
-            revision=c.execute('INSERT INTO revisions(title,steps) VALUES (?,?)',(title,json.dumps(steps))).lastrowid
+            revision=c.execute('INSERT INTO revisions(title,steps) VALUES (?,?) RETURNING id',(title,json.dumps(steps))).fetchone()[0]
+            c.execute('INSERT INTO revision_history(revision,procedure_id) VALUES (?,?)',(revision,revision))
             c.execute('INSERT INTO revision_sources VALUES (?,?,?)',(revision,i,json.dumps(sources)))
         return redirect('/')
     return render_template("source_draft.html",i=i,name=row[0],cues=cues,suggestions=suggestions,error=error,enabled=bool(config and config[0]))
@@ -275,7 +262,7 @@ def source_draft(i):
 @app.route('/revisions/<int:i>/edit', methods=['GET','POST'])
 def edit_revision(i):
     with closing(db()) as c,c:
-        if request.method=='POST': c.execute('BEGIN IMMEDIATE')
+        if request.method=='POST': database.begin_write(c)
         row=c.execute('SELECT r.title,r.steps,h.procedure_id FROM revisions r JOIN revision_history h ON h.revision=r.id WHERE r.id=?',(i,)).fetchone()
         if not row: abort(404)
         title,raw,procedure=row
@@ -291,7 +278,7 @@ def edit_revision(i):
             try:
                 rules=parse_exceptions(request.form,len(steps)) if 'exceptions_present' in request.form else exceptions
             except ValueError as exc: abort(400,str(exc))
-            new_id=c.execute('INSERT INTO revisions(title,steps) VALUES (?,?)',(new_title,json.dumps(new_steps))).lastrowid
+            new_id=c.execute('INSERT INTO revisions(title,steps) VALUES (?,?) RETURNING id',(new_title,json.dumps(new_steps))).fetchone()[0]
             if rules: c.execute('INSERT INTO revision_exceptions VALUES (?,?)',(new_id,json.dumps(rules)))
             c.execute('INSERT INTO revision_history VALUES (?,?,?)',(new_id,procedure,i))
             if source: c.execute('INSERT INTO revision_sources VALUES (?,?,?)',(new_id,*source))
