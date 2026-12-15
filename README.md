@@ -14,23 +14,23 @@ Try a fictional late arrival: check reservation, confirm assigned site, place we
 
 Tests: `python -m unittest -v` after installing requirements. See SPRINTS.md, BACKLOG.md and THIRD_PARTY.md. MIT original code.
 
-## Vercel demonstration
-Vercel automatically uses `/tmp/training.sqlite3`, ignoring `TRAINING_DB` in that environment. This is ephemeral, instance-local, unauthenticated storage; records may disappear or differ between requests and are not private. Use fictional data only. Docker retains its persistent volume. Production hosted use requires authentication and a durable external database.
+## Vercel
+Vercel runs the full app with owner setup, login and every page. It uses `/tmp/training.sqlite3` (ignoring `TRAINING_DB`), which is instance-local and resets when Vercel recycles the instance, so data and the owner account do not persist there yet. Set a stable `TRAINING_SECRET`. Uploads are limited by Vercel's 4.5 MB request size, and transcription needs the worker, which does not run on Vercel. Docker keeps its persistent volume.
 
 ## Owner setup (Docker)
-Set `TRAINING_SECRET` to a strong random value in `.env` before starting Compose (for example, `openssl rand -hex 32`). On first start, open the site: it sends you to `/setup`, where you enter your email and a password of at least 12 characters to create the admin account. No setup token is needed, so complete this step right after deploying. Credentials are hashed in SQLite; registration closes after the first account. Vercel remains an unauthenticated fictional-data demo; set a stable `TRAINING_SECRET` in Vercel for CSRF sessions across instances. Do not enter customer data there.
+Set `TRAINING_SECRET` to a strong random value in `.env` before starting Compose (for example, `openssl rand -hex 32`). On first start, open the site: it sends you to `/setup`, where you enter your email and a password of at least 12 characters to create the admin account. No setup token is needed, so complete this step right after deploying. Credentials are hashed in SQLite; registration closes after the first account.
 
 ## Recording library
-Authenticated local owners can upload and download WAV, MP3, M4A, MP4, WebM, OGG and FLAC files. Limits: 50 MiB/file and 500 MiB of stored media total. Files are stored in the persistent SQLite volume and downloaded as attachments; extensions are checked but media contents are not decoded or validated yet. No recording routes are available on Vercel. Transcription, deletion, and larger media support remain planned.
+Authenticated local owners can upload and download WAV, MP3, M4A, MP4, WebM, OGG and FLAC files. Limits: 50 MiB/file and 500 MiB of stored media total. Files are stored in the persistent SQLite volume and downloaded as attachments; extensions are checked but media contents are not decoded or validated yet. Transcription, deletion, and larger media support remain planned.
 
 ## White-label MVP requirement (planned)
 Customers will configure their identity once and receive consistently branded portal, checklist, diagram, video and portable training package. See WHITE_LABEL.md for acceptance criteria. The full package is not implemented yet.
 
 ## Branding Studio
-Authenticated local owners can set an organization name, portal name and dark primary color at `/branding`. Settings are stored as immutable brand revisions; approval captures the active brand for checklist and Mermaid source exports. Older approvals use the original default brand. Vercel does not expose branding settings. Logo, favicon, secondary colors, PDF/video and portable packages remain planned.
+Authenticated local owners can set an organization name, portal name and dark primary color at `/branding`. Settings are stored as immutable brand revisions; approval captures the active brand for checklist and Mermaid source exports. Older approvals use the original default brand. Logo, favicon, secondary colors, PDF/video and portable packages remain planned.
 
 ## Local transcription (host installation)
-Install FFmpeg and whisper.cpp CLI using your platform package manager. Set `WHISPER_MODEL` to the absolute path of a compatible local model; optional `FFMPEG_BIN` and `WHISPER_BIN` override executable names. Start the authenticated app using `waitress-serve --listen=127.0.0.1:8098 app:app` after installing requirements. Open a recording and choose Transcript. The adapter extracts mono PCM audio, limits duration to 20 minutes and stores timestamped SRT text. Processing is asynchronous and CPU-only. Run `python worker.py` in a second terminal with the same TRAINING_DB and WHISPER_MODEL. Vercel transcription is disabled. No automatic model downloads.
+Install FFmpeg and whisper.cpp CLI using your platform package manager. Set `WHISPER_MODEL` to the absolute path of a compatible local model; optional `FFMPEG_BIN` and `WHISPER_BIN` override executable names. Start the authenticated app using `waitress-serve --listen=127.0.0.1:8098 app:app` after installing requirements. Open a recording and choose Transcript. The adapter extracts mono PCM audio, limits duration to 20 minutes and stores timestamped SRT text. Processing is asynchronous and CPU-only. Run `python worker.py` in a second terminal with the same TRAINING_DB and WHISPER_MODEL. No automatic model downloads.
 
 ### Docker transcription worker
 Place a compatible Whisper model in the configured `WHISPER_MODELS_DIR` (default `./models`); set `WHISPER_MODEL_FILE` to its filename. No model is bundled or downloaded automatically. Run `docker compose --profile transcription up --build -d`. The optional worker builds whisper.cpp v1.8.3 and installs FFmpeg, shares the database volume, and mounts models read-only. Queued jobs survive restarts; interrupted running jobs become retryable after a 20-minute lease. The UI refreshes every five seconds.
@@ -51,4 +51,4 @@ Corrected revisions support up to three conditional stop rules. Evaluate each co
 A shared, responsive application shell and locally served stylesheet cover the dashboard, recordings, transcript, procedure editors, branding, AI settings and authentication. The saved customer accent is used throughout. No third-party font or CSS network dependency. Existing brand snapshots are preserved; new installations use a neutral organization name.
 
 ## Administration
-Sign in as the owner and select Admin console (/admin) to manage branding, local AI configuration and the owner account, and inspect workspace activity. Staff roles and hosted authentication remain planned. Public demos deliberately disable privileged administration.
+Sign in as the owner and select Admin console (/admin) to manage branding, local AI configuration and the owner account, and inspect workspace activity. Staff roles and hosted authentication remain planned.

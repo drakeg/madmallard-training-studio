@@ -2,15 +2,13 @@
 import time
 import secrets
 from contextlib import closing
-from app import db, demo_mode
+from app import db
 from transcription import transcribe
 
 LEASE_SECONDS = 1200
 
 
 def run_one(adapter=transcribe):
-    if demo_mode():
-        raise RuntimeError('Worker unavailable in hosted demo')
     now = int(time.time())
     token = secrets.token_hex(16)
     with closing(db()) as c, c:

@@ -33,9 +33,6 @@ def db():
     c.commit()
     return c
 
-def demo_mode():
-    return os.getenv('VERCEL') == '1'
-
 def csrf():
     if 'csrf' not in session:
         session['csrf'] = secrets.token_urlsafe(32)
@@ -45,20 +42,16 @@ def csrf():
 def security_context():
     with closing(db()) as c:
         brand = current_brand(c)
-    return {'csrf': csrf, 'brand': brand, 'demo': demo_mode()}
+    return {'csrf': csrf, 'brand': brand}
 
 @app.before_request
 def protect():
-    if request.endpoint in ('recordings', 'recording_download', 'branding', 'recording_transcript', 'source_draft', 'ai_settings', 'admin', 'admin_account') and demo_mode():
-        abort(404)
     if request.endpoint in ('recordings', 'recording_download', 'branding', 'recording_transcript', 'source_draft', 'ai_settings', 'admin', 'admin_account') and not session.get('owner'):
         return redirect('/login')
     if request.endpoint == 'recordings' and request.method == 'POST':
         request.max_content_length = 51 * 1024 * 1024
     if request.method == 'POST' and (not session.get('csrf') or not hmac.compare_digest(session['csrf'].encode(), request.form.get('csrf', '').encode())):
         abort(403)
-    if demo_mode():
-        return
     if request.endpoint in ('health', 'login', 'setup', 'static'):
         return
     if not session.get('owner'):
@@ -67,7 +60,6 @@ def protect():
 
 @app.route('/setup', methods=['GET','POST'])
 def setup():
-    if demo_mode(): abort(404)
     with closing(db()) as c, c:
         if c.execute('SELECT 1 FROM owner').fetchone(): return redirect('/login')
     if request.method == 'POST':
@@ -84,7 +76,6 @@ def setup():
 
 @app.route('/login', methods=['GET','POST'])
 def login():
-    if demo_mode(): return redirect('/')
     with closing(db()) as c, c:
         owner = c.execute('SELECT username,password_hash FROM owner WHERE id=1').fetchone()
     if not owner: return redirect('/setup')
@@ -108,7 +99,7 @@ def index():
           (SELECT MAX(revision) FROM revision_history WHERE procedure_id=h.procedure_id),
           (SELECT MAX(x.id) FROM revisions x JOIN revision_history y ON y.revision=x.id WHERE y.procedure_id=h.procedure_id AND x.approved=1)
           FROM revisions r JOIN revision_history h ON h.revision=r.id ORDER BY h.procedure_id DESC,r.id DESC""")]
-    return render_template("dashboard.html", rows=rows, demo=os.getenv('VERCEL') == '1')
+    return render_template("dashboard.html", rows=rows)
 @app.post('/draft')
 def draft():
     title = request.form.get('title','').strip()
