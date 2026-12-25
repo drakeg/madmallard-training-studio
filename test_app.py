@@ -18,6 +18,7 @@ class Workflow(unittest.TestCase):
         with self.client.session_transaction() as s:
             s['owner']=True
             s['csrf']='test-token'
+            s['sv']=1
     def post(self,url,data=None):
         return self.client.post(url,data={**(data or {}),'csrf':'test-token'})
     def test_approval_and_exports(self):
@@ -68,6 +69,63 @@ class Workflow(unittest.TestCase):
         self.client=app.app.test_client()
         self.assertEqual(self.client.get('/recordings/1').status_code,302)
         self.assertEqual(self.client.get('/recordings').status_code,302)
+    def setup_owner(self):
+        self.client=app.app.test_client()
+        self.client.get('/setup')
+        with self.client.session_transaction() as s: token=s['csrf']
+        self.client.post('/setup',data={'csrf':token,'username':'owner@example.com','password':'long-password-123'})
+        return token
+    def login(self,client,token,password='long-password-123'):
+        return client.post('/login',data={'csrf':token,'username':'owner@example.com','password':password})
+    def test_login_throttling(self):
+        token=self.setup_owner()
+        for _ in range(5):
+            self.assertEqual(self.login(self.client,token,'wrong-password-000').status_code,401)
+        self.assertEqual(self.login(self.client,token).status_code,429)
+        with patch.object(app.time,'time',return_value=app.time.time()+app.LOCKOUT_SECONDS+1):
+            self.assertEqual(self.login(self.client,token).status_code,302)
+            self.assertEqual(self.client.get('/').status_code,200)
+    def test_session_revocation(self):
+        token=self.setup_owner()
+        self.assertEqual(self.login(self.client,token).status_code,302)
+        other=app.app.test_client()
+        other.get('/login')
+        with other.session_transaction() as s: other_token=s['csrf']
+        self.assertEqual(self.login(other,other_token).status_code,302)
+        self.assertEqual(other.get('/').status_code,200)
+        self.client.get('/admin/account')
+        with self.client.session_transaction() as s: token=s['csrf']
+        self.assertEqual(self.client.post('/admin/sessions/revoke',data={'csrf':token}).status_code,302)
+        self.assertEqual(other.get('/').status_code,302)
+        self.assertEqual(self.client.get('/').status_code,302)
+    def test_brand_assets(self):
+        png=b'\x89PNG\r\n\x1a\n'+b'x'*20
+        base={'organization':'Pine Ridge','portal':'Staff Academy','primary_color':'#234d42'}
+        self.assertEqual(self.client.post('/branding',data={**base,'csrf':'test-token','logo':(io.BytesIO(png),'logo.png'),'favicon':(io.BytesIO(png),'f.png')}).status_code,302)
+        page=self.client.get('/').data
+        self.assertIn(b'/brand/2/logo',page); self.assertIn(b'/brand/2/favicon',page)
+        anonymous=app.app.test_client()
+        response=anonymous.get('/brand/2/logo')
+        self.assertEqual((response.status_code,response.mimetype,response.data),(200,'image/png',png))
+        self.assertEqual(anonymous.get('/brand/2/other').status_code,404)
+        self.assertEqual(self.post('/branding',base).status_code,302)
+        self.assertEqual(anonymous.get('/brand/3/logo').status_code,200)
+        self.assertEqual(self.post('/branding',{**base,'remove_logo':'1'}).status_code,302)
+        self.assertEqual(anonymous.get('/brand/4/logo').status_code,404)
+        self.assertEqual(anonymous.get('/brand/4/favicon').status_code,200)
+        self.assertEqual(self.client.post('/branding',data={**base,'csrf':'test-token','logo':(io.BytesIO(b'<svg/>'),'x.svg')}).status_code,415)
+        with patch.dict(app.BRAND_ASSET_LIMITS,{'logo':4}):
+            self.assertEqual(self.client.post('/branding',data={**base,'csrf':'test-token','logo':(io.BytesIO(png),'logo.png')}).status_code,413)
+    def test_recording_delete(self):
+        self.post('/recordings',{'recording':(io.BytesIO(b'example'),'sample.wav')})
+        self.post('/recordings/1/transcript')
+        self.assertEqual(self.post('/recordings/1/delete').status_code,302)
+        self.assertEqual(self.client.get('/recordings/1').status_code,404)
+        self.assertEqual(self.post('/recordings/1/delete').status_code,404)
+        with app.closing(app.db()) as c:
+            self.assertIsNone(c.execute('SELECT 1 FROM transcription_jobs WHERE recording=1').fetchone())
+        self.client=app.app.test_client()
+        self.assertEqual(self.client.post('/recordings/2/delete').status_code,302)
     def test_brand_snapshots(self):
         self.assertEqual(self.post('/branding',{'organization':'Pine Ridge','portal':'Staff Academy','primary_color':'#234d42'}).status_code,302)
         self.assertIn(b'Staff Academy',self.client.get('/').data)

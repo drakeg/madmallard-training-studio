@@ -30,6 +30,9 @@ SCHEMA = [
     'CREATE TABLE IF NOT EXISTS ai_config (id INTEGER PRIMARY KEY CHECK(id=1), provider TEXT NOT NULL, model TEXT NOT NULL, endpoint TEXT)',
     'CREATE TABLE IF NOT EXISTS ai_keys (provider TEXT PRIMARY KEY, api_key TEXT NOT NULL)',
     "INSERT INTO ai_config(id,provider,model) SELECT 1,'ollama',model FROM ai_settings WHERE model<>'' ON CONFLICT DO NOTHING",
+    'CREATE TABLE IF NOT EXISTS brand_assets (brand INTEGER NOT NULL, kind TEXT NOT NULL, mime TEXT NOT NULL, data {blob} NOT NULL, PRIMARY KEY(brand,kind))',
+    'CREATE TABLE IF NOT EXISTS login_attempts (key TEXT PRIMARY KEY, failures INTEGER NOT NULL, locked_until {bigint} NOT NULL)',
+    'CREATE TABLE IF NOT EXISTS owner_sessions (id INTEGER PRIMARY KEY CHECK(id=1), version INTEGER NOT NULL)',
 ]
 SQLITE_TYPES = {'pk': 'INTEGER PRIMARY KEY', 'blob': 'BLOB', 'now': 'CURRENT_TIMESTAMP', 'bigint': 'INTEGER'}
 POSTGRES_TYPES = {'pk': 'SERIAL PRIMARY KEY', 'blob': 'BYTEA', 'bigint': 'BIGINT',

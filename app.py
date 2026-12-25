@@ -1,4 +1,4 @@
-import os, json, html, secrets, hmac, io, re
+import os, json, html, secrets, hmac, io, re, time
 from pathlib import PurePath
 from drafting import cues_from_srt
 from ai_drafting import suggest, list_models, scan_local, PROVIDERS
@@ -27,21 +27,55 @@ def csrf():
 def security_context():
     with closing(db()) as c:
         brand = current_brand(c)
-    return {'csrf': csrf, 'brand': brand}
+        assets = {k for (k,) in c.execute('SELECT kind FROM brand_assets WHERE brand=?',(brand[0],))}
+    return {'csrf': csrf, 'brand': brand, 'brand_assets': assets}
 
 @app.before_request
 def protect():
-    if request.endpoint in ('recordings', 'recording_download', 'branding', 'recording_transcript', 'source_draft', 'ai_settings', 'admin', 'admin_account') and not session.get('owner'):
+    if request.endpoint in ('recordings', 'recording_download', 'recording_delete', 'branding', 'recording_transcript', 'source_draft', 'ai_settings', 'admin', 'admin_account', 'admin_revoke_sessions') and not session.get('owner'):
         return redirect('/login')
     if request.endpoint == 'recordings' and request.method == 'POST':
         request.max_content_length = 51 * 1024 * 1024
     if request.method == 'POST' and (not session.get('csrf') or not hmac.compare_digest(session['csrf'].encode(), request.form.get('csrf', '').encode())):
         abort(403)
-    if request.endpoint in ('health', 'login', 'setup', 'static'):
+    if request.endpoint in ('health', 'login', 'setup', 'static', 'brand_asset'):
         return
     if not session.get('owner'):
         return redirect('/login')
+    with closing(db()) as c:
+        if session.get('sv') != session_version(c):
+            session.clear()
+            return redirect('/login')
 
+def session_version(c):
+    row = c.execute('SELECT version FROM owner_sessions WHERE id=1').fetchone()
+    return row[0] if row else 1
+
+def revoke_sessions(c):
+    c.execute('INSERT INTO owner_sessions VALUES (1,2) ON CONFLICT(id) DO UPDATE SET version=owner_sessions.version+1')
+
+LOCKOUT_SECONDS = 15 * 60
+
+def client_ip():
+    if os.getenv('VERCEL') == '1':
+        return request.headers.get('x-real-ip') or request.remote_addr or 'unknown'
+    return request.remote_addr or 'unknown'
+
+def login_keys():
+    return [('ip:' + client_ip(), 5), ('account', 20)]
+
+def login_locked(c, now):
+    for key, limit in login_keys():
+        row = c.execute('SELECT failures,locked_until FROM login_attempts WHERE key=?', (key,)).fetchone()
+        if row and row[0] >= limit and row[1] > now: return True
+    return False
+
+def record_failure(c, now):
+    """Count failures in a rolling 15-minute window; reaching the limit locks the key for the rest of it."""
+    for key, limit in login_keys():
+        row = c.execute('SELECT failures,locked_until FROM login_attempts WHERE key=?', (key,)).fetchone()
+        failures = row[0] + 1 if row and row[1] > now else 1
+        c.execute('INSERT INTO login_attempts VALUES (?,?,?) ON CONFLICT(key) DO UPDATE SET failures=excluded.failures,locked_until=excluded.locked_until', (key, failures, now + LOCKOUT_SECONDS))
 
 @app.route('/setup', methods=['GET','POST'])
 def setup():
@@ -65,9 +99,22 @@ def login():
         owner = c.execute('SELECT username,password_hash FROM owner WHERE id=1').fetchone()
     if not owner: return redirect('/setup')
     if request.method == 'POST':
-        if request.form.get('username','').strip().lower() == owner[0].lower() and check_password_hash(owner[1],request.form.get('password','')):
+        now = int(time.time())
+        with closing(db()) as c, c:
+            database.begin_write(c)
+            locked = login_locked(c, now)
+            ok = not locked and request.form.get('username','').strip().lower() == owner[0].lower() and check_password_hash(owner[1],request.form.get('password',''))
+            if ok:
+                for key, _ in login_keys(): c.execute('DELETE FROM login_attempts WHERE key=?',(key,))
+                version = session_version(c)
+            elif not locked:
+                record_failure(c, now)
+        if locked:
+            return render_template("auth.html",heading='Owner login',message='Too many failed sign-ins. Try again in 15 minutes.',setup=False),429
+        if ok:
             session.clear()
             session['owner'] = True
+            session['sv'] = version
             return redirect('/')
         return render_template("auth.html",heading='Owner login',message='Invalid credentials.',setup=False),401
     return render_template("auth.html",heading='Owner login',message='',setup=False)
@@ -187,9 +234,40 @@ def recording_download(i):
     response.headers['Cache-Control']='no-store'
     return response
 
+@app.post('/recordings/<int:i>/delete')
+def recording_delete(i):
+    with closing(db()) as c, c:
+        if not c.execute('DELETE FROM recordings WHERE id=? RETURNING id',(i,)).fetchone(): abort(404)
+        c.execute('DELETE FROM transcripts WHERE recording=?',(i,))
+        c.execute('DELETE FROM transcription_jobs WHERE recording=?',(i,))
+    return redirect('/recordings')
+
 def current_brand(c):
     return c.execute('SELECT id,organization,portal,primary_color FROM brands ORDER BY id DESC LIMIT 1').fetchone()
 
+
+BRAND_ASSET_LIMITS = {'logo': 512 * 1024, 'favicon': 128 * 1024}
+IMAGE_TYPES = ((b'\x89PNG\r\n\x1a\n', 'image/png'), (b'\xff\xd8\xff', 'image/jpeg'), (b'RIFF', 'image/webp'))
+
+def read_image(kind, limit):
+    upload = request.files.get(kind)
+    if not upload or not upload.filename: return None
+    data = upload.stream.read(limit + 1)
+    if len(data) > limit: abort(413, f'The {kind} must be at most {limit // 1024} KB.')
+    for magic, mime in IMAGE_TYPES:
+        if data.startswith(magic) and (mime != 'image/webp' or data[8:12] == b'WEBP'):
+            return mime, data
+    abort(415, f'The {kind} must be a PNG, JPEG or WebP image.')
+
+@app.get('/brand/<int:i>/<kind>')
+def brand_asset(i, kind):
+    if kind not in BRAND_ASSET_LIMITS: abort(404)
+    with closing(db()) as c:
+        row=c.execute('SELECT mime,data FROM brand_assets WHERE brand=? AND kind=?',(i,kind)).fetchone()
+    if not row: abort(404)
+    response=send_file(io.BytesIO(row[1]),mimetype=row[0],max_age=86400)
+    response.headers['X-Content-Type-Options']='nosniff'
+    return response
 
 @app.route('/branding', methods=['GET','POST'])
 def branding():
@@ -201,8 +279,15 @@ def branding():
         channels=[int(color[n:n+2],16)/255 for n in (1,3,5)]
         luminance=sum(w*(v/12.92 if v<=0.04045 else ((v+0.055)/1.055)**2.4) for w,v in zip((0.2126,0.7152,0.0722),channels))
         if 1.05/(luminance+0.05)<4.5 or (0.91+0.05)/(luminance+0.05)<4.5: abort(400,'Choose a darker color for readable text.')
+        uploads={kind:read_image(kind,limit) for kind,limit in BRAND_ASSET_LIMITS.items()}
         with closing(db()) as c, c:
-            c.execute('INSERT INTO brands(organization,portal,primary_color) VALUES (?,?,?)',(org,portal,color))
+            previous=current_brand(c)[0]
+            brand=c.execute('INSERT INTO brands(organization,portal,primary_color) VALUES (?,?,?) RETURNING id',(org,portal,color)).fetchone()[0]
+            for kind in BRAND_ASSET_LIMITS:
+                if uploads[kind]:
+                    c.execute('INSERT INTO brand_assets VALUES (?,?,?,?)',(brand,kind,*uploads[kind]))
+                elif not request.form.get('remove_'+kind):
+                    c.execute('INSERT INTO brand_assets SELECT ?,kind,mime,data FROM brand_assets WHERE brand=? AND kind=?',(brand,previous,kind))
         return redirect('/branding')
     return render_template("branding.html")
 
@@ -389,6 +474,14 @@ def admin_account():
                 return render_template('account.html',username=owner[0],error='Current password is incorrect.'),400
             if not 1<=len(username)<=80 or not username.isprintable() or (password and not 12<=len(password)<=256): abort(400)
             c.execute('UPDATE owner SET username=?,password_hash=? WHERE id=1',(username,generate_password_hash(password) if password else owner[1]))
+            revoke_sessions(c)
             session.clear()
             return redirect('/login')
     return render_template('account.html',username=owner[0],error=None)
+
+@app.post('/admin/sessions/revoke')
+def admin_revoke_sessions():
+    with closing(db()) as c, c:
+        revoke_sessions(c)
+    session.clear()
+    return redirect('/login')
