@@ -25,3 +25,5 @@
 - Handbook identity refinement (in review): procedure register, draft worksheet, editorial typography, source cue annotations, shared design contract.
 
 - Campground identity and admin console (in review): field-guide visuals, owner settings, account management and activity summary.
+
+- Hosted production hardening (in review): durable Neon Postgres (merged), login throttling, session revocation, customer logo/favicon per brand revision, recording deletion. Next: staff accounts and roles, backup/restore, scalable media storage.
