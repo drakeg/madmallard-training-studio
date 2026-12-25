@@ -27,6 +27,9 @@ SCHEMA = [
     'CREATE INDEX IF NOT EXISTS revision_history_procedure ON revision_history(procedure_id,revision)',
     'CREATE TABLE IF NOT EXISTS ai_settings (id INTEGER PRIMARY KEY CHECK(id=1), model TEXT NOT NULL)',
     'CREATE TABLE IF NOT EXISTS revision_exceptions (revision INTEGER PRIMARY KEY, rules TEXT NOT NULL)',
+    'CREATE TABLE IF NOT EXISTS brand_assets (brand INTEGER NOT NULL, kind TEXT NOT NULL, mime TEXT NOT NULL, data {blob} NOT NULL, PRIMARY KEY(brand,kind))',
+    'CREATE TABLE IF NOT EXISTS login_attempts (key TEXT PRIMARY KEY, failures INTEGER NOT NULL, locked_until {bigint} NOT NULL)',
+    'CREATE TABLE IF NOT EXISTS owner_sessions (id INTEGER PRIMARY KEY CHECK(id=1), version INTEGER NOT NULL)',
 ]
 SQLITE_TYPES = {'pk': 'INTEGER PRIMARY KEY', 'blob': 'BLOB', 'now': 'CURRENT_TIMESTAMP', 'bigint': 'INTEGER'}
 POSTGRES_TYPES = {'pk': 'SERIAL PRIMARY KEY', 'blob': 'BYTEA', 'bigint': 'BIGINT',

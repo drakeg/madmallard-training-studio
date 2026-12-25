@@ -27,3 +27,5 @@ P0 product usability: shared interface in review; next visual QA on desktop/mobi
 UI: handbook refinement in review; remaining visual QA, customer logo and favicon, guided workflow and richer editing.
 
 P0: staff accounts and roles, session revocation, logo/favicon, backup/restore and persistent authenticated hosting.
+
+Hosted hardening in review: login throttling, session revocation, logo/favicon and recording deletion done. Remaining P0: staff accounts and roles, backup/restore, media validation and object storage for recordings beyond Vercel's 4.5 MB request limit.
