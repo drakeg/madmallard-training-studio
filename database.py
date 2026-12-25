@@ -27,6 +27,9 @@ SCHEMA = [
     'CREATE INDEX IF NOT EXISTS revision_history_procedure ON revision_history(procedure_id,revision)',
     'CREATE TABLE IF NOT EXISTS ai_settings (id INTEGER PRIMARY KEY CHECK(id=1), model TEXT NOT NULL)',
     'CREATE TABLE IF NOT EXISTS revision_exceptions (revision INTEGER PRIMARY KEY, rules TEXT NOT NULL)',
+    'CREATE TABLE IF NOT EXISTS ai_config (id INTEGER PRIMARY KEY CHECK(id=1), provider TEXT NOT NULL, model TEXT NOT NULL, endpoint TEXT)',
+    'CREATE TABLE IF NOT EXISTS ai_keys (provider TEXT PRIMARY KEY, api_key TEXT NOT NULL)',
+    "INSERT INTO ai_config(id,provider,model) SELECT 1,'ollama',model FROM ai_settings WHERE model<>'' ON CONFLICT DO NOTHING",
 ]
 SQLITE_TYPES = {'pk': 'INTEGER PRIMARY KEY', 'blob': 'BLOB', 'now': 'CURRENT_TIMESTAMP', 'bigint': 'INTEGER'}
 POSTGRES_TYPES = {'pk': 'SERIAL PRIMARY KEY', 'blob': 'BYTEA', 'bigint': 'BIGINT',

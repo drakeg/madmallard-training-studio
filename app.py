@@ -1,7 +1,7 @@
 import os, json, html, secrets, hmac, io, re
 from pathlib import PurePath
 from drafting import cues_from_srt
-from ai_drafting import suggest
+from ai_drafting import suggest, list_models, scan_local, PROVIDERS
 from contextlib import closing
 import database
 from werkzeug.security import generate_password_hash, check_password_hash
@@ -232,11 +232,11 @@ def source_draft(i):
     suggestions={}
     error=None
     with closing(db()) as c:
-        config=c.execute('SELECT model FROM ai_settings WHERE id=1').fetchone()
+        config=load_ai_config(c)
     if request.method=='POST' and request.form.get('action')=='suggest':
-        if not config or not config[0]: abort(400,'Configure a local model first.')
+        if not config: abort(400,'Choose an AI provider and model in AI settings first.')
         try:
-            suggestions=suggest(cues,config[0],ai_endpoint())
+            suggestions=suggest(cues,config)
         except ValueError as exc:
             error=str(exc)
     elif request.method=='POST':
@@ -256,7 +256,7 @@ def source_draft(i):
             c.execute('INSERT INTO revision_history(revision,procedure_id) VALUES (?,?)',(revision,revision))
             c.execute('INSERT INTO revision_sources VALUES (?,?,?)',(revision,i,json.dumps(sources)))
         return redirect('/')
-    return render_template("source_draft.html",i=i,name=row[0],cues=cues,suggestions=suggestions,error=error,enabled=bool(config and config[0]))
+    return render_template("source_draft.html",i=i,name=row[0],cues=cues,suggestions=suggestions,error=error,enabled=bool(config),provider_label=PROVIDERS[config['provider']][0] if config else '')
 
 
 @app.route('/revisions/<int:i>/edit', methods=['GET','POST'])
@@ -287,20 +287,59 @@ def edit_revision(i):
 
 
 # The deployment operator controls the network destination, not browser input.
-def ai_endpoint():
-    return os.getenv('OLLAMA_URL','http://127.0.0.1:11434').rstrip('/')
+def load_ai_config(c):
+    row=c.execute('SELECT provider,model,endpoint FROM ai_config WHERE id=1').fetchone()
+    if not row or row[0] not in PROVIDERS or not row[1]: return None
+    key=c.execute('SELECT api_key FROM ai_keys WHERE provider=?',(row[0],)).fetchone()
+    return {'provider':row[0],'model':row[1],'endpoint':row[2] or '','api_key':key[0] if key else ''}
+
+MODEL_ID=re.compile(r'[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,199}')
 
 @app.route('/settings/ai', methods=['GET','POST'])
 def ai_settings():
-    with closing(db()) as c,c:
-        if request.method=='POST':
-            model=request.form.get('model','').strip()
-            if model and not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}',model): abort(400)
-            c.execute('INSERT INTO ai_settings VALUES (1,?) ON CONFLICT(id) DO UPDATE SET model=excluded.model',(model,))
-            return redirect('/settings/ai')
-        row=c.execute('SELECT model FROM ai_settings WHERE id=1').fetchone()
-    return render_template("ai_settings.html",model=row[0] if row else '')
-
+    with closing(db()) as c:
+        saved=load_ai_config(c)
+        keys=dict(c.execute('SELECT provider,api_key FROM ai_keys').fetchall())
+    form={'provider':saved['provider'] if saved else 'ollama','model':saved['model'] if saved else '','endpoint':saved['endpoint'] if saved else ''}
+    models=[]; found=None; error=None
+    action=request.form.get('action') if request.method=='POST' else None
+    if action=='off':
+        with closing(db()) as c,c: c.execute('DELETE FROM ai_config WHERE id=1')
+        return redirect('/settings/ai?off=1')
+    if action=='scan':
+        found=scan_local()
+        if not found: error='No local model servers found. Ollama or LM Studio must be running on the same computer or network as Training Studio.'
+    elif action in ('models','save','forget_key'):
+        provider=request.form.get('provider','')
+        if provider not in PROVIDERS: abort(400)
+        local=PROVIDERS[provider][1]=='local'
+        endpoint=request.form.get('endpoint','').strip() if local else ''
+        if endpoint and not re.fullmatch(r'https?://[^\s/$.?#][^\s]{0,250}',endpoint): abort(400)
+        key=request.form.get('api_key','').strip() if not local else ''
+        if len(key)>500 or not key.isprintable(): abort(400)
+        model=request.form.get('model','').strip()
+        form={'provider':provider,'model':model,'endpoint':endpoint}
+        with closing(db()) as c,c:
+            if action=='forget_key':
+                c.execute('DELETE FROM ai_keys WHERE provider=?',(provider,)); keys.pop(provider,None)
+            elif key:
+                c.execute('INSERT INTO ai_keys VALUES (?,?) ON CONFLICT(provider) DO UPDATE SET api_key=excluded.api_key',(provider,key)); keys[provider]=key
+        config={'provider':provider,'model':model,'endpoint':endpoint,'api_key':keys.get(provider,'')}
+        if action=='models':
+            try: models=list_models(config)
+            except ValueError as exc: error=str(exc)
+            else:
+                if not models: error='Connected, but no models were found.'
+                elif model not in models: form['model']=models[0]
+        elif action=='save':
+            if not MODEL_ID.fullmatch(model): error='Choose a model.'
+            else:
+                with closing(db()) as c,c:
+                    c.execute('INSERT INTO ai_config VALUES (1,?,?,?) ON CONFLICT(id) DO UPDATE SET provider=excluded.provider,model=excluded.model,endpoint=excluded.endpoint',(provider,model,endpoint or None))
+                return redirect('/settings/ai?saved=1')
+    message='Saved. AI suggestions are now available when you draft from a recording.' if request.args.get('saved') else 'AI drafting is turned off.' if request.args.get('off') else None
+    return render_template("ai_settings.html",saved=saved,form=form,models=models,found=found,message=message,error=error,providers=PROVIDERS,
+        key_hint={p:'••••'+k[-4:] for p,k in keys.items()},env_keys={p:bool(v[3] and os.getenv(v[3])) for p,v in PROVIDERS.items()})
 
 
 def load_exceptions(c, revision):
@@ -331,11 +370,11 @@ def parse_exceptions(form, step_count):
 def admin():
     with closing(db()) as c:
         username=c.execute('SELECT username FROM owner WHERE id=1').fetchone()
-        model=c.execute('SELECT model FROM ai_settings WHERE id=1').fetchone()
+        config=load_ai_config(c)
         recordings=c.execute('SELECT COUNT(*) FROM recordings').fetchone()[0]
         jobs=dict(c.execute('SELECT status,COUNT(*) FROM transcription_jobs GROUP BY status'))
         procedures=c.execute('SELECT COUNT(DISTINCT procedure_id) FROM revision_history').fetchone()[0]
-    return render_template('admin.html',username=username[0] if username else 'Not configured',model=model[0] if model and model[0] else 'Disabled',recordings=recordings,jobs=jobs,procedures=procedures)
+    return render_template('admin.html',username=username[0] if username else 'Not configured',model=(PROVIDERS[config['provider']][0]+' · '+config['model']) if config else 'Off',recordings=recordings,jobs=jobs,procedures=procedures)
 
 @app.route('/admin/account',methods=['GET','POST'])
 def admin_account():
