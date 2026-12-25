@@ -1,0 +1,34 @@
+# Reading and signing off procedures
+
+## Sign in for the first time
+
+An admin gives you a temporary password. Sign in with your email and that password, then choose your own password of at least 12 characters. You'll be asked to sign in once more with the new one.
+
+## Work through your training
+
+**My training** lists every procedure you need to know. Unfinished ones come first.
+
+| Label | What it means |
+|---|---|
+| To do | You haven't signed this off |
+| Updated | You signed it off, but it has changed since. Read it again |
+| Complete | You've signed off the current version |
+
+1. Open a procedure and read every step.
+2. Look for the shaded boxes. Each one is a check to make *before* the step below it. If the answer is yes, do what the box says and stop. Don't carry on with the normal steps.
+3. Try the job, or have someone show you.
+4. Press **I have read this and can do it**. Your name and the date are recorded, and editors and admins can see them.
+
+If a step is wrong or unclear, don't sign off. Tell your manager so it can be corrected.
+
+## Take a procedure with you
+
+Under **Take it with you** you can download a printable checklist, a flow diagram, or an offline package. The package opens without internet: unzip it and open `index.html`.
+
+A printout doesn't update itself. Compare the revision number at the bottom with the one on screen.
+
+## Your account
+
+Under **My account** you can change your name, email and password. **Sign out everywhere** ends your session on every device, which helps if you lose a phone or used a shared computer.
+
+Forgot your password? Ask an admin to reset it. The site doesn't send email.

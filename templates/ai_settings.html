@@ -14,7 +14,7 @@
 </section>
 
 <section class="panel"><h2>1. Look for local models</h2>
-<p class="muted">Finds Ollama and LM Studio running on the same computer or network as Training Studio. Local models keep transcripts private. They can't be reached from the hosted Vercel site; use a cloud provider there.</p>
+<p class="muted">Finds Ollama and LM Studio running on the same computer or network as Training Studio. Local models keep transcripts private. {% if hosted %}<strong>This is a hosted site, so it can't reach models on your computer. Use a cloud provider below.</strong>{% else %}A hosted site can't reach them; use a cloud provider there.{% endif %}</p>
 <form method="post"><input type="hidden" name="csrf" value="{{csrf()}}"><button name="action" value="scan">Scan for local models</button></form>
 {% if found %}{% for p, list in found.items() %}<h3>{{providers[p][0]}}</h3><ul class="model-list">{% for m in list %}<li><code>{{m}}</code><form method="post"><input type="hidden" name="csrf" value="{{csrf()}}"><input type="hidden" name="provider" value="{{p}}"><input type="hidden" name="model" value="{{m}}"><button class="secondary" name="action" value="save">Use this model</button></form></li>{% endfor %}</ul>{% endfor %}{% endif %}
 </section>

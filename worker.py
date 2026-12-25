@@ -1,10 +1,16 @@
-"""Durable transcription queue (SQLite or Postgres); run separately from the web process."""
+"""Durable transcription and video queue (SQLite or Postgres); run separately from the web process.
+
+`python worker.py` keeps polling. `python worker.py --once` empties the queue and exits, which suits a
+hosted database that should be allowed to go idle.
+"""
+import sys
 import time
 import secrets
 from contextlib import closing
 import database
-from app import db
+from app import db, load_snapshot
 from transcription import transcribe
+from video import render
 
 LEASE_SECONDS = 1200
 
@@ -37,7 +43,41 @@ def run_one(adapter=transcribe):
     return True
 
 
+def run_video(renderer=render):
+    now, token = int(time.time()), secrets.token_hex(16)
+    with closing(db()) as c, c:
+        database.begin_write(c)
+        c.execute("UPDATE video_jobs SET status='failed',error='Worker interrupted; retry the video.',token=NULL WHERE status='running' AND lease_until<=?", (now,))
+        row = c.execute("SELECT revision FROM video_jobs WHERE status='queued' ORDER BY revision LIMIT 1").fetchone()
+        if not row:
+            return False
+        i = row[0]
+        c.execute("UPDATE video_jobs SET status='running',token=?,lease_until=?,error=NULL WHERE revision=?", (token, now+LEASE_SECONDS, i))
+        snap = load_snapshot(c, i)
+    try:
+        if not snap: raise ValueError('The procedure is no longer available.')
+        data = renderer(snap)
+    except Exception as exc:
+        message = str(exc) if isinstance(exc, ValueError) else 'Video rendering failed. Check that FFmpeg is installed where the worker runs.'
+        with closing(db()) as c, c:
+            c.execute("UPDATE video_jobs SET status='failed',error=?,token=NULL WHERE revision=? AND token=?", (message[:500], i, token))
+    else:
+        with closing(db()) as c, c:
+            if c.execute("UPDATE video_jobs SET status='complete',token=NULL WHERE revision=? AND token=?", (i, token)).rowcount:
+                c.execute('INSERT INTO videos VALUES (?,?) ON CONFLICT(revision) DO UPDATE SET data=excluded.data', (i, data))
+    return True
+
+
+def heartbeat():
+    with closing(db()) as c, c:
+        c.execute('INSERT INTO worker_status VALUES (1,?) ON CONFLICT(id) DO UPDATE SET seen_at=excluded.seen_at', (int(time.time()),))
+
+
 if __name__ == '__main__':
+    beat = 0
     while True:
-        if not run_one():
+        if '--once' not in sys.argv and time.time() - beat >= 60:
+            heartbeat(); beat = time.time()
+        if not (run_one() or run_video()):
+            if '--once' in sys.argv: break
             time.sleep(2)

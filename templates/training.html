@@ -1,0 +1,7 @@
+{% extends "base.html" %}
+{% block title %}My training | {{brand[2]}}{% endblock %}
+{% block content %}
+<header class="page-heading"><div><p class="eyebrow">{{user.name}}</p><h1>My training</h1><p>{% if rows %}{{done}} of {{rows|length}} signed off. Open a procedure, read it through, and sign off when you can do it yourself.{% else %}Nothing to read yet.{% endif %}</p></div></header>
+{% if rows %}<section class="register" aria-label="Procedures to learn">{% for p, revision, title, state, when in rows %}<article class="register-entry"><div class="entry-heading"><span class="revision-index" aria-hidden="true">{{'✓' if state=='done' else '·'}}</span><div><h3><a href="/procedures/{{p}}">{{title}}</a></h3><p>{% if state=='done' %}Signed off {{when[:10]}}{% elif state=='outdated' %}Changed since you signed it off on {{when[:10]}}. Please read it again.{% else %}Not signed off yet{% endif %}</p></div><span class="revision-state {{'approved' if state=='done' else 'pending'}}">{{ {'done':'Complete','outdated':'Updated','todo':'To do'}[state] }}</span></div></article>{% endfor %}</section>
+{% else %}<section class="panel"><p>Procedures appear here as soon as an admin approves them.{% if level %} <a href="/">Go to procedures →</a>{% endif %}</p></section>{% endif %}
+{% endblock %}

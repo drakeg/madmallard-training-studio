@@ -1,0 +1,84 @@
+"""Whole-workspace backup and restore as one ZIP, portable between SQLite and Postgres.
+
+AI provider keys, the session secret and login-attempt counters are deliberately left out.
+"""
+import json
+import tempfile
+import time
+import zipfile
+
+import database
+
+FORMAT = 1
+TABLES = ['revisions', 'recordings', 'brands', 'approval_brands', 'transcripts', 'transcription_jobs', 'revision_sources', 'revision_history',
+          'revision_exceptions', 'ai_config', 'brand_assets', 'users', 'completions', 'archived_procedures', 'approvals', 'videos', 'video_jobs']
+SERIAL = ('revisions', 'recordings', 'brands', 'users')
+LARGE = {'recordings': 'id', 'videos': 'revision'}  # read one row at a time to limit memory
+MAX_UNPACKED = 700 * 1024 * 1024
+
+
+def columns(c, table):
+    return [d[0] for d in c.execute(f'SELECT * FROM {table} LIMIT 0').description]
+
+
+def create(c, include_media=True):
+    """Return an open temporary file holding the ZIP."""
+    out = tempfile.TemporaryFile()
+    data, count = {}, 0
+    with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as z:
+        for table in TABLES:
+            names = columns(c, table)
+            if table in LARGE:
+                key = LARGE[table]
+                ids = [i for (i,) in c.execute(f'SELECT {key} FROM {table} ORDER BY {key}').fetchall()]
+                source = (c.execute(f'SELECT * FROM {table} WHERE {key}=?', (i,)).fetchone() for i in ids)
+                if table == 'videos' and not include_media: source = ()
+            else:
+                source = c.execute(f'SELECT * FROM {table}').fetchall()
+            rows = []
+            for row in source:
+                row = list(row)
+                for n, value in enumerate(row):
+                    if isinstance(value, (bytes, memoryview)):
+                        value = bytes(value) if include_media or table not in LARGE else b''
+                        count += 1
+                        name = f'blobs/{count}.bin'
+                        z.writestr(name, value)
+                        row[n] = {'blob': name}
+                rows.append(row)
+            data[table] = {'columns': names, 'rows': rows}
+        z.writestr('backup.json', json.dumps({'app': 'training-studio', 'format': FORMAT, 'created': int(time.time()), 'tables': data}))
+    out.seek(0)
+    return out
+
+
+def restore(c, stream):
+    """Replace the whole workspace. The caller owns the transaction, so any error leaves data untouched."""
+    try:
+        z = zipfile.ZipFile(stream)
+        if sum(i.file_size for i in z.infolist()) > MAX_UNPACKED: raise ValueError('This backup is too large to restore here.')
+        data = json.loads(z.read('backup.json'))
+        if data['app'] != 'training-studio' or data['format'] != FORMAT: raise ValueError('This file is not a supported Training Studio backup.')
+        tables = data['tables']
+        users = [dict(zip(tables['users']['columns'], row)) for row in tables['users']['rows']]
+        if not any(u['role'] == 'admin' and u['active'] == 1 for u in users): raise ValueError('This backup has no active admin account, so nobody could sign in after restoring it.')
+        for table in TABLES:
+            known, part = columns(c, table), tables.get(table, {'columns': [], 'rows': []})
+            names = part['columns']
+            if any(n not in known for n in names): raise ValueError('This backup was made by a newer version of Training Studio.')
+            c.execute(f'DELETE FROM {table}')
+            for row in part['rows']:
+                if len(row) != len(names): raise ValueError('This backup is damaged.')
+                values = [z.read(v['blob']) if isinstance(v, dict) else v for v in row]
+                c.execute(f'INSERT INTO {table}({",".join(names)}) VALUES ({",".join("?" * len(names))})', values)
+        if not tables['brands']['rows']: raise ValueError('This backup is damaged.')
+    except ValueError:
+        raise
+    except (zipfile.BadZipFile, KeyError, TypeError, AttributeError, EOFError) as exc:
+        raise ValueError('This file is not a readable Training Studio backup.') from exc
+    except database.Error as exc:
+        raise ValueError('This backup is damaged or incomplete.') from exc
+    c.execute('UPDATE users SET version=?', (int(time.time()),))  # ends every signed-in session
+    if getattr(c, 'is_postgres', False):
+        for table in SERIAL:
+            c.execute(f"SELECT setval(pg_get_serial_sequence('{table}','id'),(SELECT COALESCE(MAX(id),0)+1 FROM {table}),false)")

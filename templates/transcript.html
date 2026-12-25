@@ -1,4 +1,10 @@
 {% extends "base.html" %}
-{% block title %}Transcript{% endblock %}
-{% block head %}{% if job and job[0] in ('queued','running') and not saved %}<meta http-equiv="refresh" content="5">{% endif %}{% endblock %}
-{% block content %}<h1>{{brand[1]}} — {{name}}</h1><a href="/recordings">Recordings</a>{% if saved %}<p>Complete · <a href="/recordings/{{i}}/draft">Create procedure from transcript</a></p><pre style="white-space:pre-wrap">{{saved[0]}}</pre>{% else %}{% if job %}<p role="status">{{job[0]|capitalize}}</p>{% if job[1] %}<p role="alert">{{job[1]}}</p>{% endif %}{% endif %}{% if not job or job[0]=='failed' %}<form method="post"><input type="hidden" name="csrf" value="{{csrf()}}"><button>{{'Retry transcription' if job else 'Transcribe locally'}}</button></form>{% else %}<p>You can leave this page. Processing requires the local worker.</p>{% endif %}{% endif %}{% endblock %}
+{% block title %}Transcript | {{brand[2]}}{% endblock %}
+{% block head %}{% if job and job[0] in ('queued','running') and not saved and worker %}<meta http-equiv="refresh" content="5">{% endif %}{% endblock %}
+{% block content %}<p><a href="/recordings">← Recording library</a></p><h1>{{name}}</h1>
+{% if saved %}<p>The transcript is ready. Next, choose which lines are steps.</p><p><a class="button" href="/recordings/{{i}}/draft">Build procedure</a></p><pre>{{saved[0]}}</pre>
+{% else %}<div class="workspace-grid even"><section class="panel"><h2>Transcribe automatically</h2>
+{% if job %}<p role="status"><strong>{{job[0]|capitalize}}</strong></p>{% if job[1] %}<p role="alert">{{job[1]}}</p>{% endif %}{% endif %}
+{% if not job or job[0]=='failed' %}<p class="muted">Whisper turns speech into text on your own hardware. Nothing is sent to a cloud service.</p><form method="post"><input type="hidden" name="csrf" value="{{csrf()}}"><button>{{'Retry transcription' if job else 'Transcribe this recording'}}</button></form>{% else %}<p>You can leave this page; the work continues in the background.</p>{% endif %}
+{% if not worker %}<p class="notice">The background worker isn't running, so jobs will wait in the queue until it starts. {% if level==2 %}<a href="/help/deployment#background-worker">Start the worker</a>, or paste a transcript instead.{% else %}Ask an admin to start it, or paste a transcript instead.{% endif %}</p>{% endif %}</section>
+<section class="panel"><h2>Or paste a transcript</h2><form method="post"><input type="hidden" name="csrf" value="{{csrf()}}"><label>SRT, WebVTT or plain text<textarea name="transcript" rows="8" required maxlength="200000"></textarea></label><button class="secondary">Use this transcript</button></form></section></div>{% endif %}{% endblock %}

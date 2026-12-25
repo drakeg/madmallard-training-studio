@@ -10,6 +10,7 @@ try:
 except ImportError:  # SQLite-only installs
     psycopg = None
 
+Error = (sqlite3.Error,) + ((psycopg.Error,) if psycopg else ())
 IntegrityError = (sqlite3.IntegrityError,) + ((psycopg.IntegrityError,) if psycopg else ())
 
 SCHEMA = [
@@ -33,6 +34,16 @@ SCHEMA = [
     'CREATE TABLE IF NOT EXISTS brand_assets (brand INTEGER NOT NULL, kind TEXT NOT NULL, mime TEXT NOT NULL, data {blob} NOT NULL, PRIMARY KEY(brand,kind))',
     'CREATE TABLE IF NOT EXISTS login_attempts (key TEXT PRIMARY KEY, failures INTEGER NOT NULL, locked_until {bigint} NOT NULL)',
     'CREATE TABLE IF NOT EXISTS owner_sessions (id INTEGER PRIMARY KEY CHECK(id=1), version INTEGER NOT NULL)',
+    # People. `owner` and `owner_sessions` are kept only as the source for this one-time migration.
+    "CREATE TABLE IF NOT EXISTS users (id {pk}, username TEXT NOT NULL UNIQUE, name TEXT NOT NULL, password_hash TEXT NOT NULL, role TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1, version INTEGER NOT NULL DEFAULT 1, must_change INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL DEFAULT {now})",
+    "INSERT INTO users(username,name,password_hash,role,version) SELECT lower(username),username,password_hash,'admin',COALESCE((SELECT version FROM owner_sessions WHERE id=1),1) FROM owner WHERE NOT EXISTS (SELECT 1 FROM users)",
+    'CREATE TABLE IF NOT EXISTS completions (user_id INTEGER NOT NULL, revision INTEGER NOT NULL, completed_at TEXT NOT NULL DEFAULT {now}, PRIMARY KEY(user_id,revision))',
+    'CREATE TABLE IF NOT EXISTS archived_procedures (procedure_id INTEGER PRIMARY KEY)',
+    'CREATE TABLE IF NOT EXISTS approvals (revision INTEGER PRIMARY KEY, user_id INTEGER NOT NULL, approved_at TEXT NOT NULL DEFAULT {now})',
+    'CREATE TABLE IF NOT EXISTS videos (revision INTEGER PRIMARY KEY, data {blob} NOT NULL)',
+    'CREATE TABLE IF NOT EXISTS video_jobs (revision INTEGER PRIMARY KEY, status TEXT NOT NULL, error TEXT, token TEXT, lease_until {bigint})',
+    'CREATE TABLE IF NOT EXISTS worker_status (id INTEGER PRIMARY KEY CHECK(id=1), seen_at {bigint} NOT NULL)',
+    'CREATE TABLE IF NOT EXISTS app_secret (id INTEGER PRIMARY KEY CHECK(id=1), value TEXT NOT NULL)',
 ]
 SQLITE_TYPES = {'pk': 'INTEGER PRIMARY KEY', 'blob': 'BLOB', 'now': 'CURRENT_TIMESTAMP', 'bigint': 'INTEGER'}
 POSTGRES_TYPES = {'pk': 'SERIAL PRIMARY KEY', 'blob': 'BYTEA', 'bigint': 'BIGINT',
