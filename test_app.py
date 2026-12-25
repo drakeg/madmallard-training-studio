@@ -216,7 +216,9 @@ class Workflow(unittest.TestCase):
         self.post('/recordings',{'recording':(io.BytesIO(b'example'),'sample.wav')})
         self.post('/recordings/1/transcript')
         worker.run_one(lambda media:'1\n00:00:01,000 --> 00:00:03,000\nCheck booking')
-        self.assertEqual(self.post('/settings/ai',{'model':'local-model:latest'}).status_code,302)
+        self.assertEqual(self.post('/settings/ai',{'action':'save','provider':'ollama','model':'local-model:latest'}).status_code,302)
+        self.assertIn(b'local-model:latest',self.client.get('/settings/ai').data)
+        self.assertIn(b'Ollama',self.client.get('/admin').data)
         with patch.object(app,'suggest',return_value={0:'Verify booking'}) as provider:
             response=self.post('/recordings/1/draft',{'action':'suggest'})
             self.assertIn(b'Verify booking',response.data)
@@ -229,6 +231,44 @@ class Workflow(unittest.TestCase):
             self.assertIn(b'Provider unavailable',self.post('/recordings/1/draft',{'action':'suggest'}).data)
         with patch.dict('os.environ',{'VERCEL':'1'}):
             self.assertEqual(self.client.get('/settings/ai').status_code,200)
+    def test_ai_providers(self):
+        from unittest.mock import MagicMock
+        import ai_drafting
+        def fake(url, payload=None, headers=None, timeout=0):
+            calls.append((url,payload,headers))
+            if ':1234/' in url and payload is None: raise OSError('nothing on LM Studio port')
+            if url.endswith('/api/tags'): return {'models':[{'name':'llama3.2:latest'}]}
+            if url.endswith('/models?limit=1000'): return {'data':[{'id':'claude-sonnet-4-5'}]}
+            if 'generativelanguage' in url and url.endswith('pageSize=1000'): return {'models':[{'name':'models/gemini-2.5-flash','supportedGenerationMethods':['generateContent']},{'name':'models/embed','supportedGenerationMethods':['embedContent']}]}
+            if url.endswith('/models'): return {'data':[{'id':'gpt-4.1-mini'},{'id':'whisper-1'},{'id':'gpt-4o-realtime'}]}
+            if url.endswith('/messages'): return {'content':[{'type':'text','text':'Here: {"steps":[{"cue":0,"instruction":"Verify booking"}]}'}]}
+            if ':generateContent' in url: return {'candidates':[{'content':{'parts':[{'text':'{"steps":[{"cue":0,"instruction":"Verify booking"}]}'}]}}]}
+            if url.endswith('/chat/completions'): return {'choices':[{'message':{'content':'{"steps":[{"cue":0,"instruction":"Verify booking"}]}'}}]}
+            if url.endswith('/api/chat'): return {'message':{'content':'{"steps":[{"cue":0,"instruction":"Verify booking"}]}'}}
+            raise OSError('unreachable')
+        calls=[]
+        cues=[('00:00:01,000','00:00:02,000','Check booking')]
+        with patch.object(ai_drafting,'_request',side_effect=fake):
+            self.assertEqual(ai_drafting.list_models({'provider':'openai','api_key':'sk-test'}),['gpt-4.1-mini'])
+            self.assertEqual(ai_drafting.list_models({'provider':'gemini','api_key':'g'}),['gemini-2.5-flash'])
+            self.assertEqual(ai_drafting.list_models({'provider':'anthropic','api_key':'a'}),['claude-sonnet-4-5'])
+            self.assertEqual(ai_drafting.scan_local(),{'ollama':['llama3.2:latest']})
+            for p in ai_drafting.PROVIDERS:
+                self.assertEqual(ai_drafting.suggest(cues,{'provider':p,'model':'m','api_key':'k'}),{0:'Verify booking'})
+            self.assertEqual(calls[-2][2],{'x-api-key':'k','anthropic-version':'2023-06-01'})
+            with patch.dict('os.environ',{},clear=True), self.assertRaises(ValueError):
+                ai_drafting.list_models({'provider':'openai'})
+            # Settings page: key is stored per provider, never echoed back.
+            self.assertEqual(self.post('/settings/ai',{'action':'models','provider':'openai','api_key':'sk-secret-1234'}).status_code,200)
+            page=self.client.get('/settings/ai').data
+            self.assertNotIn(b'sk-secret-1234',page); self.assertIn(b'1234',page)
+            self.assertIn(b'gpt-4.1-mini',self.post('/settings/ai',{'action':'models','provider':'openai'}).data)
+            self.assertEqual(self.post('/settings/ai',{'action':'save','provider':'openai','model':'gpt-4.1-mini'}).status_code,302)
+            self.assertIn(b'ChatGPT',self.client.get('/settings/ai').data)
+            self.assertIn(b'llama3.2:latest',self.post('/settings/ai',{'action':'scan'}).data)
+            self.assertEqual(self.post('/settings/ai',{'action':'save','provider':'bogus','model':'x'}).status_code,400)
+            self.post('/settings/ai',{'action':'off'})
+            self.assertIn(b'Off.',self.client.get('/settings/ai').data)
     def test_exception_revision(self):
         self.post('/draft',{'title':'Arrival','steps':'Check booking\nPrepare packet'})
         self.post('/approve/1')

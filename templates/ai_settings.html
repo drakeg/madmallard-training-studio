@@ -1,4 +1,40 @@
 {% extends "base.html" %}
-{% block title %}AI settings{% endblock %}
-{% block head %}{% endblock %}
-{% block content %}<h1>Local AI drafting</h1><p><a href="/">Back to dashboard</a></p><p>Optional Ollama provider. Transcript text is sent to the deployment-configured endpoint only when you request AI suggestions. Use a trusted local model. Leave blank to disable.</p><form method="post"><input type="hidden" name="csrf" value="{{csrf()}}"><label>Installed model <input name="model" maxlength="128" value="{{model}}"></label><button>Save settings</button></form>{% endblock %}
+{% block title %}AI drafting | {{brand[2]}}{% endblock %}
+{% block content %}
+{% set key_links = {'openai':'https://platform.openai.com/api-keys','anthropic':'https://console.anthropic.com/settings/keys','gemini':'https://aistudio.google.com/apikey'} %}
+<header class="page-heading"><div><p class="eyebrow">Administration</p><h1>AI drafting</h1><p>When you turn a recording into a procedure, AI can suggest the steps for you. Nothing is saved until you review it, and approval is always yours.</p></div></header>
+{% if message %}<p class="notice" role="status">{{message}}</p>{% endif %}
+{% if error %}<p role="alert">{{error}}</p>{% endif %}
+
+<section class="panel ai-status"><h2>Current setup</h2>
+{% if saved %}<p><strong>{{providers[saved.provider][0]}}</strong> · model <code>{{saved.model}}</code>{% if saved.endpoint %} · {{saved.endpoint}}{% endif %}</p>
+<p class="muted">Transcript text from a recording is sent to this provider only when you press “Suggest steps” on the drafting page.</p>
+<form method="post"><input type="hidden" name="csrf" value="{{csrf()}}"><button class="secondary" name="action" value="off">Turn off AI drafting</button></form>
+{% else %}<p><strong>Off.</strong> You can still write procedures by hand or pick transcript lines yourself.</p>{% endif %}
+</section>
+
+<section class="panel"><h2>1. Look for local models</h2>
+<p class="muted">Finds Ollama and LM Studio running on the same computer or network as Training Studio. Local models keep transcripts private. They can't be reached from the hosted Vercel site; use a cloud provider there.</p>
+<form method="post"><input type="hidden" name="csrf" value="{{csrf()}}"><button name="action" value="scan">Scan for local models</button></form>
+{% if found %}{% for p, list in found.items() %}<h3>{{providers[p][0]}}</h3><ul class="model-list">{% for m in list %}<li><code>{{m}}</code><form method="post"><input type="hidden" name="csrf" value="{{csrf()}}"><input type="hidden" name="provider" value="{{p}}"><input type="hidden" name="model" value="{{m}}"><button class="secondary" name="action" value="save">Use this model</button></form></li>{% endfor %}</ul>{% endfor %}{% endif %}
+</section>
+
+<section class="panel"><h2>2. Or choose a provider</h2>
+<form method="post" id="provider-form"><input type="hidden" name="csrf" value="{{csrf()}}">
+<fieldset><legend>Where should the AI run?</legend>
+{% for p, info in providers.items() %}<label class="choice"><input type="radio" name="provider" value="{{p}}" data-kind="{{info[1]}}" {% if form.provider==p %}checked{% endif %}> {{info[0]}}{% if info[1]=='cloud' %} <small>· needs an API key</small>{% else %} <small>· free, runs on your hardware</small>{% endif %}</label>{% endfor %}
+</fieldset>
+<div data-for="local"><label>Server address <small>(leave blank for the default)</small><input name="endpoint" value="{{form.endpoint}}" placeholder="http://127.0.0.1:11434 for Ollama, http://127.0.0.1:1234/v1 for LM Studio" maxlength="250"></label></div>
+{% for p, info in providers.items() if info[1]=='cloud' %}<div data-for="{{p}}"><p class="muted">{% if key_hint.get(p) %}Saved key {{key_hint[p]}}. Enter a new one to replace it.{% elif env_keys[p] %}Using the key from the {{info[3]}} environment variable.{% else %}No key saved yet. <a href="{{key_links[p]}}" target="_blank" rel="noopener">Get a {{info[0]}} API key ↗</a>{% endif %}</p></div>{% endfor %}
+<div data-for="cloud"><label>API key <input type="password" name="api_key" autocomplete="off" maxlength="500" placeholder="Paste your API key"></label></div>
+<p><button class="secondary" name="action" value="models">Find available models</button>{% for p, info in providers.items() if key_hint.get(p) %} <button class="secondary" data-for="{{p}}" name="action" value="forget_key">Remove saved key</button>{% endfor %}</p>
+<label>Model {% if models %}<select name="model">{% for m in models %}<option {% if m==form.model %}selected{% endif %}>{{m}}</option>{% endfor %}</select>{% else %}<input name="model" value="{{form.model}}" maxlength="200" placeholder="Press “Find available models”, or type a model name">{% endif %}</label>
+<button name="action" value="save">Save and use this model</button>
+</form></section>
+<script>
+(function(){var f=document.getElementById('provider-form');if(!f)return;
+function sync(){var r=f.querySelector('input[name=provider]:checked');if(!r)return;
+f.querySelectorAll('[data-for]').forEach(function(el){var t=el.getAttribute('data-for');el.hidden=!(t===r.value||t===r.dataset.kind);});}
+f.addEventListener('change',sync);sync();})();
+</script>
+{% endblock %}
