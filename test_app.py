@@ -295,6 +295,11 @@ class Workflow(unittest.TestCase):
                 self.assertEqual(ai_drafting.suggest(cues,{'provider':p,'model':'m','api_key':'k'}),{0:'Verify booking'})
             self.assertFalse({'temperature','top_p','top_k'} & set(calls[-2][1]))  # current Claude models answer these with a 400
             self.assertEqual(calls[-2][2],{'x-api-key':'k','anthropic-version':'2023-06-01'})
+            def old_server(url,payload=None,headers=None,timeout=0):
+                if 'response_format' in payload: raise ai_drafting.urllib.error.HTTPError(url,400,'unsupported',{},None)
+                return fake(url,payload,headers)
+            with patch.object(ai_drafting,'_request',side_effect=old_server):
+                self.assertEqual(ai_drafting.suggest(cues,{'provider':'openai_compatible','model':'m'}),{0:'Verify booking'})
             with patch.dict('os.environ',{},clear=True), self.assertRaises(ValueError):
                 ai_drafting.list_models({'provider':'openai'})
             # Settings page: key is stored per provider, never echoed back.
