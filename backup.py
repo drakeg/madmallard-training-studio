@@ -1,5 +1,8 @@
 """Whole-workspace backup and restore as one ZIP, portable between SQLite and Postgres.
 
+Recordings in object storage are copied into a backup that includes media, so it can be restored anywhere.
+Without media, the backup keeps their location, which works again on a site using the same bucket.
+
 AI provider keys, the session secret and login-attempt counters are deliberately left out.
 """
 import json
@@ -8,11 +11,13 @@ import time
 import zipfile
 
 import database
+import storage
 
 FORMAT = 1
 TABLES = ['revisions', 'recordings', 'brands', 'approval_brands', 'transcripts', 'transcription_jobs', 'revision_sources', 'revision_history',
-          'revision_exceptions', 'ai_config', 'brand_assets', 'users', 'completions', 'archived_procedures', 'approvals', 'videos', 'video_jobs']
-SERIAL = ('revisions', 'recordings', 'brands', 'users')
+          'revision_exceptions', 'ai_config', 'brand_assets', 'users', 'completions', 'archived_procedures', 'approvals', 'videos', 'video_jobs',
+          'jobs', 'user_jobs', 'procedure_jobs', 'recording_objects']
+SERIAL = ('revisions', 'recordings', 'brands', 'users', 'jobs')
 LARGE = {'recordings': 'id', 'videos': 'revision'}  # read one row at a time to limit memory
 MAX_UNPACKED = 700 * 1024 * 1024
 
@@ -25,6 +30,7 @@ def create(c, include_media=True):
     """Return an open temporary file holding the ZIP."""
     out = tempfile.TemporaryFile()
     data, count = {}, 0
+    objects = {i: (key, size) for i, key, size in c.execute('SELECT recording,key,size FROM recording_objects').fetchall()} if include_media else {}
     with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as z:
         for table in TABLES:
             names = columns(c, table)
@@ -33,11 +39,15 @@ def create(c, include_media=True):
                 ids = [i for (i,) in c.execute(f'SELECT {key} FROM {table} ORDER BY {key}').fetchall()]
                 source = (c.execute(f'SELECT * FROM {table} WHERE {key}=?', (i,)).fetchone() for i in ids)
                 if table == 'videos' and not include_media: source = ()
+            elif table == 'recording_objects' and include_media: source = ()  # their files are already inside this backup
             else:
                 source = c.execute(f'SELECT * FROM {table}').fetchall()
             rows = []
             for row in source:
                 row = list(row)
+                if table == 'recordings' and row[names.index('id')] in objects:
+                    try: row[names.index('media')] = storage.get(*objects[row[names.index('id')]])
+                    except storage.StorageError as exc: raise storage.StorageError(f'Recording "{row[names.index("name")]}": {exc}') from None
                 for n, value in enumerate(row):
                     if isinstance(value, (bytes, memoryview)):
                         value = bytes(value) if include_media or table not in LARGE else b''
@@ -78,6 +88,7 @@ def restore(c, stream):
         raise ValueError('This file is not a readable Training Studio backup.') from exc
     except database.Error as exc:
         raise ValueError('This backup is damaged or incomplete.') from exc
+    c.execute('DELETE FROM recording_objects WHERE bucket<>?', (storage.bucket(),))  # unreachable from this site
     c.execute('UPDATE users SET version=?', (int(time.time()),))  # ends every signed-in session
     if getattr(c, 'is_postgres', False):
         for table in SERIAL:

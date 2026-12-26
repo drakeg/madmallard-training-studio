@@ -6,7 +6,7 @@ An admin gives you a temporary password. Sign in with your email and that passwo
 
 ## Work through your training
 
-**My training** lists every procedure you need to know. Unfinished ones come first.
+**My training** lists every procedure you need for your job. Unfinished ones come first.
 
 | Label | What it means |
 |---|---|
@@ -26,6 +26,8 @@ If a step is wrong or unclear, don't sign off. Tell your manager so it can be co
 Under **Take it with you** you can download a printable checklist, a flow diagram, or an offline package. The package opens without internet: unzip it and open `index.html`.
 
 A printout doesn't update itself. Compare the revision number at the bottom with the one on screen.
+
+**Print my handbook** under My training gives you all your procedures in one PDF.
 
 ## Your account
 

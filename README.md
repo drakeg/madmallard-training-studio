@@ -8,8 +8,9 @@ Turn the way your best people work into approved procedures that staff read and 
 ## What it does
 - **Capture** routines by typing, recording, or pasting a transcript. Optional AI suggests steps.
 - **Approve** one current version of each procedure. Older revisions stay on file.
+- **Assign** procedures by job, so people only see what they need.
 - **Train** staff with their own sign-in and sign-off, and export who has completed what.
-- **Share** branded PDF checklists, flow diagrams, captioned videos and offline packages.
+- **Share** a printed handbook, branded PDF checklists, flow diagrams, captioned videos and offline packages.
 
 ## Quick start
 **Vercel:** import the repository, connect a Neon database under Storage, redeploy, open the site and create your admin account.
@@ -47,6 +48,8 @@ Tests use SQLite. To run them on Postgres, set `DATABASE_URL` to an empty, dispo
 | `renderers.py`, `video.py` | Every branded output |
 | `worker.py`, `transcription.py` | Background queue |
 | `ai_drafting.py`, `drafting.py` | AI providers and transcript parsing |
+| `storage.py` | Direct uploads to an S3-compatible bucket |
+| `manage.py`, `validate.py` | Password reset command, checks with real models |
 | `backup.py`, `help_center.py` | Backup and restore, in-app help |
 
 Project plan: [SPRINTS.md](SPRINTS.md) · [BACKLOG.md](BACKLOG.md) · [RELEASES.md](RELEASES.md) · [CONTRIBUTING.md](CONTRIBUTING.md). Third-party components: [THIRD_PARTY.md](THIRD_PARTY.md). MIT license.

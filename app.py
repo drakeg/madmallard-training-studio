@@ -4,6 +4,7 @@ from pathlib import PurePath
 import database
 import backup
 import renderers
+import storage
 from drafting import cues_from_transcript
 from ai_drafting import suggest, list_models, scan_local, PROVIDERS
 from help_center import TOPICS, HELP_FOR, topic_html
@@ -43,9 +44,9 @@ ROLES = {'staff': (0, 'Staff', 'Reads approved procedures and signs them off.'),
          'editor': (1, 'Editor', 'Also records, writes and corrects procedures, and sees training records.'),
          'admin': (2, 'Admin', 'Also approves procedures and manages people, branding, AI and backups.')}
 PUBLIC = {'health', 'login', 'setup', 'static', 'brand_asset'}
-ACCESS = {**dict.fromkeys(('index', 'training', 'procedure', 'complete', 'export', 'help_index', 'help_topic', 'account', 'logout'), 0),
+ACCESS = {**dict.fromkeys(('index', 'training', 'procedure', 'complete', 'export', 'help_index', 'help_topic', 'account', 'logout', 'handbook'), 0),
           **dict.fromkeys(('draft', 'samples', 'edit_revision', 'recordings', 'recording_download', 'recording_delete', 'recording_transcript',
-                           'paste_transcript', 'source_draft', 'training_records', 'training_csv', 'request_video'), 1)}
+                           'upload_start', 'upload_finish', 'paste_transcript', 'source_draft', 'training_records', 'training_csv', 'request_video'), 1)}
 # Every endpoint missing from PUBLIC and ACCESS is admin-only, so a new route is private by default.
 
 @app.context_processor
@@ -93,7 +94,9 @@ def friendly_error(exc):
     if code < 400: return exc
     own = exc.description != type(exc).description  # only show messages written for people
     default = 'The page or item does not exist, was deleted, or is not approved yet.' if code == 404 else 'Go back and check what you entered.' if code == 400 else 'Go back and try again.'
-    return render_template('error.html', heading=ERROR_TITLES.get(code, 'Something went wrong'), message=exc.description if own else default), code
+    message = exc.description if own else default
+    if request.accept_mimetypes.best == 'application/json': return {'error': message}, code  # the upload script asks for JSON
+    return render_template('error.html', heading=ERROR_TITLES.get(code, 'Something went wrong'), message=message), code
 
 LOCKOUT_SECONDS = 15 * 60
 
@@ -214,7 +217,9 @@ def people():
                 if not valid_email(username) or not 1 <= len(name) <= 80 or not name.isprintable(): error = 'Enter a name and a valid email address.'
                 elif c.execute('SELECT 1 FROM users WHERE username=?', (username,)).fetchone(): error = 'An account with that email already exists.'
                 else:
-                    c.execute('INSERT INTO users(username,name,password_hash,role,must_change) VALUES (?,?,?,?,1)', (username, name, generate_password_hash(password), role))
+                    i = c.execute('INSERT INTO users(username,name,password_hash,role,must_change) VALUES (?,?,?,?,1) RETURNING id', (username, name, generate_password_hash(password), role)).fetchone()[0]
+                    for (job,) in c.execute('SELECT id FROM jobs').fetchall():
+                        if str(job) in request.form.getlist('job'): c.execute('INSERT INTO user_jobs VALUES (?,?)', (i, job))
                     temporary = (username, password)
             else:
                 target = request.form.get('user','')
@@ -230,9 +235,63 @@ def people():
         if not error and not temporary: return redirect('/admin/people')
     with closing(db()) as c:
         rows = c.execute('SELECT id,name,username,role,active,must_change FROM users ORDER BY active DESC,lower(name)').fetchall()
-    response = app.make_response(render_template('people.html', rows=rows, error=error, temporary=temporary))
+        jobs, held = c.execute('SELECT id,name FROM jobs ORDER BY lower(name)').fetchall(), job_names(c, 'user')
+    response = app.make_response(render_template('people.html', rows=rows, jobs=jobs, held=held, error=error, temporary=temporary))
     response.headers['Cache-Control'] = 'no-store'
     return response, 400 if error else 200
+
+# --- jobs -----------------------------------------------------------------------------------------------
+JOB_LINKS = {'user': 'user_jobs', 'procedure': 'procedure_jobs'}
+
+def job_names(c, kind):
+    """{user or procedure id: [job names]}; ids without a job are absent."""
+    grouped = {}
+    for i, name in c.execute(f'SELECT l.{kind}_id,j.name FROM {JOB_LINKS[kind]} l JOIN jobs j ON j.id=l.job_id ORDER BY lower(j.name)'):
+        grouped.setdefault(i, []).append(name)
+    return grouped
+
+def assignments(c):
+    """A function telling whether a procedure applies to a person: no job means everyone, otherwise a shared job is needed."""
+    held, needed = {}, {}
+    for kind, target in (('user', held), ('procedure', needed)):
+        for i, job in c.execute(f'SELECT {kind}_id,job_id FROM {JOB_LINKS[kind]}'): target.setdefault(i, set()).add(job)
+    return lambda user, p: p not in needed or bool(needed[p] & held.get(user, set()))
+
+@app.route('/admin/jobs', methods=['GET','POST'])
+def jobs():
+    if request.method == 'POST':
+        action, name, job = request.form.get('action'), request.form.get('name','').strip(), request.form.get('job', type=int)
+        if action not in ('add', 'save', 'delete'): abort(400)
+        if action != 'delete' and (not 1 <= len(name) <= 60 or not name.isprintable()): abort(400, 'Give the job a name of up to 60 characters.')
+        with closing(db()) as c, c:
+            database.begin_write(c)
+            if action != 'add' and not c.execute('SELECT 1 FROM jobs WHERE id=?', (job,)).fetchone(): abort(404)
+            if action != 'delete' and any(i != job and other.casefold() == name.casefold() for i, other in c.execute('SELECT id,name FROM jobs').fetchall()):
+                abort(409, 'There is already a job with that name.')
+            if action == 'add': job = c.execute('INSERT INTO jobs(name) VALUES (?) RETURNING id', (name,)).fetchone()[0]
+            elif action == 'save':
+                c.execute('UPDATE jobs SET name=? WHERE id=?', (name, job))
+                for kind, table in JOB_LINKS.items():
+                    # Only rows listed on the page change, so archived procedures and inactive people keep their jobs.
+                    listed, ticked = set(request.form.getlist('listed_' + kind)), set(request.form.getlist(kind))
+                    known = [i for (i,) in c.execute('SELECT id FROM users' if kind == 'user' else 'SELECT DISTINCT procedure_id FROM revision_history').fetchall()]
+                    for i in known:
+                        if str(i) not in listed: continue
+                        c.execute(f'DELETE FROM {table} WHERE {kind}_id=? AND job_id=?', (i, job))
+                        if str(i) in ticked: c.execute(f'INSERT INTO {table} VALUES (?,?)', (i, job))
+            else:
+                for table in JOB_LINKS.values(): c.execute(f'DELETE FROM {table} WHERE job_id=?', (job,))
+                c.execute('DELETE FROM jobs WHERE id=?', (job,))
+        return redirect('/admin/jobs' if action == 'delete' else f'/admin/jobs?saved={job}#job-{job}')
+    with closing(db()) as c:
+        rows = c.execute('SELECT id,name FROM jobs ORDER BY lower(name)').fetchall()
+        links = {kind: set(c.execute(f'SELECT {kind}_id,job_id FROM {table}').fetchall()) for kind, table in JOB_LINKS.items()}
+        staff = c.execute('SELECT id,name FROM users WHERE active=1 ORDER BY lower(name)').fetchall()
+        procedures = sorted(((item['id'], item['latest']['title']) for item in register(c) if not item['archived']), key=lambda row: row[1].casefold())
+    # Procedures that would silently become everyone's if this job were deleted.
+    only = {job: [t for p, t in procedures if {j for q, j in links['procedure'] if q == p} == {job}] for job, _ in rows}
+    everyone = [t for p, t in procedures if not any(q == p for q, _ in links['procedure'])]
+    return render_template('jobs.html', rows=rows, links=links, staff=staff, procedures=procedures, only=only, everyone=everyone, saved=request.args.get('saved', type=int))
 
 # --- procedures ---------------------------------------------------------------------------------------
 CURRENT = """SELECT h.procedure_id,MAX(r.id) FROM revisions r JOIN revision_history h ON h.revision=r.id
@@ -274,12 +333,12 @@ def register(c):
 def index():
     if ROLES[g.user['role']][0] == 0: return training()
     with closing(db()) as c:
-        rows = register(c)
+        rows, audience = register(c), job_names(c, 'procedure')
         steps = [('Set your campground name, color and logo', '/branding', current_brand(c)[0] > 1),
                  ('Write your first procedure', '#new-procedure', bool(rows)),
                  ('Approve it so staff can see it', '/help/writing-procedures', any(r['current'] for r in rows)),
                  ('Add the people you are training', '/admin/people', c.execute('SELECT COUNT(*) FROM users').fetchone()[0] > 1)] if g.user['role'] == 'admin' else []
-    return render_template("dashboard.html", rows=rows, guide=steps if any(not done for *_, done in steps) else [])
+    return render_template("dashboard.html", rows=rows, audience=audience, guide=steps if any(not done for *_, done in steps) else [])
 
 def insert_revision(c, title, steps, rules=(), procedure=None, parent=None, source=None):
     revision = c.execute('INSERT INTO revisions(title,steps) VALUES (?,?) RETURNING id', (title, json.dumps(steps))).fetchone()[0]
@@ -340,6 +399,8 @@ def procedure(p):
     level = ROLES[g.user['role']][0]
     with closing(db()) as c:
         current = current_revisions(c).get(p)
+        assigned = assignments(c)(g.user['id'], p)
+        if not level and current and not assigned: abort(403, 'This procedure isn\'t part of your job. Ask an admin if you think it should be.')
         history = [i for (i,) in c.execute('SELECT revision FROM revision_history WHERE procedure_id=? ORDER BY revision DESC', (p,))]
         wanted = request.args.get('revision', type=int) if level else None
         revision = wanted if wanted in history else None if wanted else current or (history[0] if level and history else None)
@@ -348,15 +409,15 @@ def procedure(p):
         done = c.execute('SELECT completed_at FROM completions WHERE user_id=? AND revision=?', (g.user['id'], revision)).fetchone()
         job = c.execute('SELECT status,error FROM video_jobs WHERE revision=?', (revision,)).fetchone()
         video = bool(c.execute('SELECT 1 FROM videos WHERE revision=?', (revision,)).fetchone())
-        worker = worker_seen(c)
-    return render_template('procedure.html', p=p, snap=snap, current=current, latest=history[0], rules=renderers.rules_by_step(snap), done=done[0] if done else None, job=job, video=video, worker=worker)
+        worker, audience = worker_seen(c), job_names(c, 'procedure').get(p, [])
+    return render_template('procedure.html', assigned=assigned, audience=audience, p=p, snap=snap, current=current, latest=history[0], rules=renderers.rules_by_step(snap), done=done[0] if done else None, job=job, video=video, worker=worker)
 
 @app.get('/export/<int:i>/<kind>')
 def export(i,kind):
     if kind not in ('checklist', 'diagram', 'pdf', 'svg', 'video', 'package'): abort(404)
     level = ROLES[g.user['role']][0]
     with closing(db()) as c:
-        if not level and i not in current_revisions(c).values(): abort(404)
+        if not level and i not in assigned_revisions(c, g.user['id']): abort(404)
         # Editors may preview the diagram of a draft; every download requires approval.
         snap = load_snapshot(c, i, approved_only=not (level and kind == 'svg' and request.args.get('inline')))
         video = c.execute('SELECT data FROM videos WHERE revision=?', (i,)).fetchone() if kind in ('video', 'package') else None
@@ -371,6 +432,29 @@ def export(i,kind):
     inline = request.args.get('inline') and kind in ('svg', 'video', 'pdf')
     response = send_file(io.BytesIO(body.encode() if isinstance(body, str) else body), mimetype=mime, as_attachment=not inline, download_name=f'revision-{i}-{ext}', max_age=0)
     response.headers['X-Content-Type-Options'] = 'nosniff'
+    return response
+
+@app.get('/handbook.pdf')
+def handbook():
+    """Every current procedure as one PDF. Staff get their own; editors get all, one job's, or ?mine=1."""
+    mine = ROLES[g.user['role']][0] == 0 or bool(request.args.get('mine'))
+    job = None if mine else request.args.get('job', type=int)
+    with closing(db()) as c:
+        audience, label = job_names(c, 'procedure'), g.user['name'] if mine else ''
+        current = current_revisions(c)
+        if mine: wanted = assigned_revisions(c, g.user['id'])
+        elif job:
+            row = c.execute('SELECT name FROM jobs WHERE id=?', (job,)).fetchone()
+            if not row: abort(404)
+            label, wanted = row[0], {r for p, r in current.items() if p not in audience or row[0] in audience[p]}
+        else: wanted = set(current.values())
+        entries = [(load_snapshot(c, r), audience.get(p, [])) for p, r in current.items() if r in wanted]
+        if not entries: abort(404, 'There are no approved procedures to print yet.')
+        brand = current_brand(c)
+        logo = c.execute("SELECT data FROM brand_assets WHERE brand=? AND kind='logo'", (brand[0],)).fetchone()
+    body = renderers.handbook(entries, tuple(brand), bytes(logo[0]) if logo else None, label, time.strftime('%Y-%m-%d', time.gmtime()))
+    response = send_file(io.BytesIO(body), mimetype='application/pdf', as_attachment=True, download_name='handbook.pdf', max_age=0)
+    response.headers['Cache-Control'] = 'no-store'
     return response
 
 @app.post('/export/<int:i>/video')
@@ -408,25 +492,31 @@ def training_status(c):
         return ('done', seen[current[p]]) if current[p] in seen else ('outdated', max(seen.values())) if seen else ('todo', None)
     return sorted(((p, r, titles[r]) for p, r in current.items()), key=lambda row: row[2].casefold()), status
 
+def assigned_revisions(c, user):
+    applies = assignments(c)
+    return {r for p, r in current_revisions(c).items() if applies(user, p)}
+
 @app.get('/training')
 def training():
     with closing(db()) as c:
-        procedures, status = training_status(c)
-    rows = [(p, r, title, *status(g.user['id'], p)) for p, r, title in procedures]
+        (procedures, status), applies = training_status(c), assignments(c)
+    rows = [(p, r, title, *status(g.user['id'], p)) for p, r, title in procedures if applies(g.user['id'], p)]
     return render_template('training.html', rows=sorted(rows, key=lambda row: row[3] == 'done'), done=sum(row[3] == 'done' for row in rows))
 
 @app.post('/training/<int:i>/complete')
 def complete(i):
     with closing(db()) as c, c:
         if i not in current_revisions(c).values(): abort(409, 'This procedure changed while you were reading it. Open it again to see the current version.')
+        if i not in assigned_revisions(c, g.user['id']): abort(403, 'This procedure isn\'t part of your job, so there is nothing to sign off.')
         c.execute('INSERT INTO completions(user_id,revision) VALUES (?,?) ON CONFLICT DO NOTHING', (g.user['id'], i))
     return redirect('/training')
 
 def training_matrix():
     with closing(db()) as c:
-        procedures, status = training_status(c)
+        (procedures, status), applies = training_status(c), assignments(c)
+        held = job_names(c, 'user')
         users = c.execute('SELECT id,name,username,role FROM users WHERE active=1 ORDER BY lower(name)').fetchall()
-    return procedures, [(name, username, role, [status(i, p) for p, _, _ in procedures]) for i, name, username, role in users]
+    return procedures, [(name, username, role, [status(i, p) if applies(i, p) else ('na', None) for p, _, _ in procedures], held.get(i, [])) for i, name, username, role in users]
 
 @app.get('/training/records')
 def training_records():
@@ -439,41 +529,110 @@ def training_csv():
     def cell(v): return "'" + v if v[:1] in ('=', '+', '-', '@', '\t', '\r') else v  # stop spreadsheets running formulas
     out = io.StringIO()
     writer = csv.writer(out)
-    writer.writerow(['Name', 'Email', 'Role', 'Procedure', 'Current revision', 'Status', 'Signed off (UTC)'])
-    for name, username, role, states in rows:
+    writer.writerow(['Name', 'Email', 'Role', 'Jobs', 'Procedure', 'Current revision', 'Status', 'Signed off (UTC)'])
+    for name, username, role, states, held in rows:
         for (_, revision, title), (state, when) in zip(procedures, states):
-            writer.writerow([cell(name), cell(username), ROLES[role][1], cell(title), revision, {'done': 'Complete', 'outdated': 'Needs review of new revision', 'todo': 'Not started'}[state], when or ''])
+            if state == 'na': continue
+            writer.writerow([cell(name), cell(username), ROLES[role][1], cell(', '.join(held)), cell(title), revision, {'done': 'Complete', 'outdated': 'Needs review of new revision', 'todo': 'Not started'}[state], when or ''])
     return Response(out.getvalue(), mimetype='text/csv', headers={'Content-Disposition': 'attachment; filename=training-records.csv'})
 
 # --- recordings and transcripts -----------------------------------------------------------------------
 MAX_RECORDING = 50 * 1024 * 1024
 MAX_LIBRARY = 500 * 1024 * 1024
 
+MEDIA_SIZE = 'SELECT r.id,COALESCE(o.size,length(r.media)) AS size FROM recordings r LEFT JOIN recording_objects o ON o.recording=r.id'
+
+def library_size(c):
+    return int(c.execute(f'SELECT COALESCE(SUM(size),0) FROM ({MEDIA_SIZE}) sizes').fetchone()[0])
+
+def recording_name(value):
+    name = PurePath(value.replace(chr(92), '/')).name
+    if not 1<=len(name)<=200 or any(ord(ch)<32 or ord(ch)==127 for ch in name): abort(400, 'Rename the file: its name is too long or has unusual characters.')
+    if PurePath(name).suffix.lower() not in {'.wav','.mp3','.m4a','.mp4','.webm','.ogg','.flac'}: abort(415,'Use a WAV, MP3, M4A, MP4, WebM, OGG or FLAC file.')
+    return name
+
+def stored_object(c, i):
+    """(key, size) for a recording in object storage, else None."""
+    row = c.execute('SELECT bucket,key,size FROM recording_objects WHERE recording=?', (i,)).fetchone()
+    if row and row[0] != storage.bucket(): raise storage.StorageError('This recording is in a storage bucket this server is not connected to.')
+    return row[1:] if row else None
+
+def load_media(i):
+    with closing(db()) as c:
+        found = stored_object(c, i)
+        if not found: return bytes(c.execute('SELECT media FROM recordings WHERE id=?', (i,)).fetchone()[0])
+    return storage.get(*found)
+
+PENDING_SECONDS = 24 * 3600
+
+@app.post('/recordings/uploads')
+def upload_start():
+    """Step 1 of a direct upload: check the file's name and size, and hand the browser a signed link."""
+    if not storage.configured(): abort(409, 'Recording storage is not set up on this server.')
+    name, size = recording_name(request.form.get('name', '')), request.form.get('size', type=int)
+    if not size or size < 1: abort(400, 'That file is empty.')
+    if size > MAX_RECORDING: abort(413, 'Recordings can be up to 50 MiB each.')
+    now, key = int(time.time()), f'recordings/{secrets.token_hex(16)}{PurePath(name).suffix.lower()}'
+    with closing(db()) as c:  # clear out uploads that were started but never finished
+        stale = [k for (k,) in c.execute('SELECT key FROM pending_uploads WHERE created_at<? LIMIT 20', (now - PENDING_SECONDS,)).fetchall()]
+    for old in stale:
+        try: storage.delete(old)
+        except storage.StorageError: break
+        with closing(db()) as c, c: c.execute('DELETE FROM pending_uploads WHERE key=?', (old,))
+    with closing(db()) as c, c:
+        database.begin_write(c)
+        waiting = int(c.execute('SELECT COALESCE(SUM(size),0) FROM pending_uploads WHERE created_at>?', (now - 3600,)).fetchone()[0])
+        if library_size(c) + waiting + size > MAX_LIBRARY: abort(413, 'The library is full (500 MiB). Delete recordings you no longer need.')
+        c.execute('INSERT INTO pending_uploads VALUES (?,?,?,?,?)', (key, name, size, g.user['id'], now))
+    return {'key': key, 'url': storage.upload_link(key, size)}
+
+@app.post('/recordings/uploads/finish')
+def upload_finish():
+    """Step 2: confirm that storage really holds the file, then add it to the library."""
+    key = request.form.get('key', '')
+    with closing(db()) as c:
+        row = c.execute('SELECT name,size FROM pending_uploads WHERE key=? AND user_id=?', (key, g.user['id'])).fetchone()
+    if not row: abort(404, 'That upload has expired. Choose the file again.')
+    if storage.size(key) != row[1]: abort(422, 'The upload did not complete. Choose the file again.')
+    with closing(db()) as c, c:
+        if c.execute('DELETE FROM pending_uploads WHERE key=? RETURNING key', (key,)).fetchone():
+            i = c.execute('INSERT INTO recordings(name,media) VALUES (?,?) RETURNING id', (row[0], b'')).fetchone()[0]
+            c.execute('INSERT INTO recording_objects VALUES (?,?,?,?)', (i, storage.bucket(), key, row[1]))
+    return {'next': '/recordings'}
+
+@app.errorhandler(storage.StorageError)
+def storage_failed(exc):
+    if request.accept_mimetypes.best == 'application/json': return {'error': str(exc)}, 502
+    return render_template('error.html', heading='Recording storage has a problem', message=f'{exc} Nothing was changed.'), 502
+
 @app.route('/recordings', methods=['GET','POST'])
 def recordings():
     if request.method == 'POST':
         upload = request.files.get('recording')
         if not upload or not upload.filename: abort(400)
-        name = PurePath(upload.filename.replace(chr(92), '/')).name
-        if len(name)>200 or any(ord(ch)<32 or ord(ch)==127 for ch in name): abort(400)
-        if PurePath(name).suffix.lower() not in {'.wav','.mp3','.m4a','.mp4','.webm','.ogg','.flac'}: abort(415,'Use a WAV, MP3, M4A, MP4, WebM, OGG or FLAC file.')
+        name = recording_name(upload.filename)
         data = upload.stream.read(MAX_RECORDING+1)
         if not data: abort(400,'That file is empty.')
         if len(data)>MAX_RECORDING: abort(413,'Recordings can be up to 50 MiB each.')
         with closing(db()) as c, c:
             database.begin_write(c)
-            total = c.execute('SELECT COALESCE(SUM(length(media)),0) FROM recordings').fetchone()[0]
-            if total+len(data)>MAX_LIBRARY: abort(413,'The library is full (500 MiB). Delete recordings you no longer need.')
+            if library_size(c)+len(data)>MAX_LIBRARY: abort(413,'The library is full (500 MiB). Delete recordings you no longer need.')
             c.execute('INSERT INTO recordings(name,media) VALUES (?,?)',(name,data))
         return redirect('/recordings')
     with closing(db()) as c:
-        rows=c.execute('SELECT id,name,length(media),created_at,(SELECT COUNT(*) FROM transcripts WHERE recording=recordings.id) FROM recordings ORDER BY id DESC').fetchall()
-    return render_template("recordings.html",rows=rows)
+        rows=c.execute('SELECT m.id,m.name,s.size,m.created_at,(SELECT COUNT(*) FROM transcripts WHERE recording=m.id) FROM recordings m JOIN ('+MEDIA_SIZE+') s ON s.id=m.id ORDER BY m.id DESC').fetchall()
+    return render_template("recordings.html",rows=rows,direct=storage.configured())
 
 @app.get('/recordings/<int:i>')
 def recording_download(i):
     with closing(db()) as c:
         row=c.execute('SELECT name,media FROM recordings WHERE id=?',(i,)).fetchone()
+        found=stored_object(c,i)
+    if found:
+        if storage.size(found[0]) is None: abort(404,'The audio is no longer in recording storage. Its transcript, if any, is still here.')
+        response=redirect(storage.download_link(found[0],row[0]))
+        response.headers['Cache-Control']='no-store'
+        return response
     if not row or not len(row[1]): abort(404)
     response=send_file(io.BytesIO(row[1]),mimetype='application/octet-stream',as_attachment=True,download_name=row[0],max_age=0)
     response.headers['X-Content-Type-Options']='nosniff'
@@ -482,8 +641,11 @@ def recording_download(i):
 
 @app.post('/recordings/<int:i>/delete')
 def recording_delete(i):
+    with closing(db()) as c: found=stored_object(c,i)
+    if found: storage.delete(found[0])  # first, so a storage failure leaves the entry in place to try again
     with closing(db()) as c, c:
         if not c.execute('DELETE FROM recordings WHERE id=? RETURNING id',(i,)).fetchone(): abort(404)
+        c.execute('DELETE FROM recording_objects WHERE recording=?',(i,))
         c.execute('DELETE FROM transcripts WHERE recording=?',(i,))
         c.execute('DELETE FROM transcription_jobs WHERE recording=?',(i,))
     return redirect('/recordings')
@@ -727,13 +889,25 @@ def admin():
         config=load_ai_config(c)
         count=lambda sql: c.execute(sql).fetchone()[0]
         facts=[('Procedures staff can see',len(current_revisions(c))),('Recordings',count('SELECT COUNT(*) FROM recordings')),
-               ('Media storage used',f"{count('SELECT COALESCE(SUM(length(media)),0) FROM recordings')/1048576:.1f} of {MAX_LIBRARY//1048576} MiB")]
+               ('Media storage used',f"{library_size(c)/1048576:.1f} of {MAX_LIBRARY//1048576} MiB")]
         for label,table in (('transcription','transcription_jobs'),('video','video_jobs')):
             jobs=dict(c.execute(f'SELECT status,COUNT(*) FROM {table} GROUP BY status').fetchall())
             facts.append((f'{label.capitalize()} jobs',f"{jobs.get('queued',0)} queued, {jobs.get('running',0)} running, {jobs.get('failed',0)} failed"))
         facts.append(('Background worker','Running' if worker_seen(c) else 'Not running'))
+        jobs=count('SELECT COUNT(*) FROM jobs')
         people=count('SELECT COUNT(*) FROM users WHERE active=1')
-    return render_template('admin.html',model=(PROVIDERS[config['provider']][0]+' · '+config['model']) if config else 'Off',facts=facts,people=people)
+    return render_template('admin.html',model=(PROVIDERS[config['provider']][0]+' · '+config['model']) if config else 'Off',facts=facts,people=people,jobs=jobs,storage_state=storage_state())
+
+def storage_state():
+    missing=storage.missing()
+    return 'on' if not missing else 'off' if len(missing)==len(storage.SETTINGS) else 'partial'
+
+@app.route('/admin/storage', methods=['GET','POST'])
+def storage_page():
+    origin=request.host_url.rstrip('/')
+    if os.getenv('VERCEL')=='1': origin='https://'+request.host
+    results=storage.check(origin) if request.method=='POST' and storage.configured() else None
+    return render_template('storage.html',state=storage_state(),missing=storage.missing(),results=results,rules=json.dumps(storage.cors_rules(origin),indent=2),bucket=storage.bucket())
 
 @app.get('/admin/backup')
 def backup_page():

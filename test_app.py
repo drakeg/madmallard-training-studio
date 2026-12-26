@@ -1,4 +1,6 @@
-import hashlib, io, json, os, re, shutil, tempfile, unittest, zipfile
+import hashlib, io, json, os, re, shutil, tempfile, threading, unittest, zipfile
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlsplit
 from xml.etree import ElementTree
 from contextlib import closing
 from unittest.mock import patch
@@ -6,7 +8,34 @@ from pathlib import Path
 import app
 import database
 import renderers
+import storage
 import worker
+class FakeStorage:
+    """A tiny S3 stand-in. It does not check signatures; test_signed_links covers those."""
+    @staticmethod
+    def settings(endpoint,region=''): return {'S3_ENDPOINT':endpoint,'S3_BUCKET':'park','S3_ACCESS_KEY_ID':'test-id','S3_SECRET_ACCESS_KEY':'test-secret-key','S3_REGION':region,'NO_PROXY':'127.0.0.1','no_proxy':'127.0.0.1'}
+    def __enter__(self):
+        fake,self.objects,self.cors,self.down=self,{},None,False
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self,*_): pass
+            def reply(self,code,body=b''):
+                self.send_response(code); self.send_header('Content-Length',str(len(body))); self.end_headers()
+                if self.command!='HEAD': self.wfile.write(body)
+            def handle_any(self):
+                url=urlsplit(self.path); key=url.path.removeprefix('/park').lstrip('/'); cors='cors' in parse_qs(url.query,keep_blank_values=True)
+                body=self.rfile.read(int(self.headers.get('Content-Length') or 0))
+                if fake.down: return self.reply(503)
+                if self.command=='PUT':
+                    if cors: fake.cors=body
+                    else: fake.objects[key]=body
+                    return self.reply(200)
+                if self.command=='DELETE': fake.objects.pop(key,None); return self.reply(204)
+                found=fake.cors if cors else fake.objects.get(key)
+                self.reply(404) if found is None else self.reply(200,found)
+            do_GET=do_HEAD=do_PUT=do_DELETE=handle_any
+        self.server=ThreadingHTTPServer(('127.0.0.1',0),Handler); threading.Thread(target=self.server.serve_forever,daemon=True).start()
+        self.env=self.settings(f'http://127.0.0.1:{self.server.server_port}'); return self
+    def __exit__(self,*_): self.server.shutdown(); self.server.server_close()
 class Workflow(unittest.TestCase):
     def setUp(self):
         self.tmp=tempfile.TemporaryDirectory()
@@ -264,7 +293,13 @@ class Workflow(unittest.TestCase):
             self.assertEqual(ai_drafting.scan_local(),{'ollama':['llama3.2:latest']})
             for p in ai_drafting.PROVIDERS:
                 self.assertEqual(ai_drafting.suggest(cues,{'provider':p,'model':'m','api_key':'k'}),{0:'Verify booking'})
+            self.assertFalse({'temperature','top_p','top_k'} & set(calls[-2][1]))  # current Claude models answer these with a 400
             self.assertEqual(calls[-2][2],{'x-api-key':'k','anthropic-version':'2023-06-01'})
+            def old_server(url,payload=None,headers=None,timeout=0):
+                if 'response_format' in payload: raise ai_drafting.urllib.error.HTTPError(url,400,'unsupported',{},None)
+                return fake(url,payload,headers)
+            with patch.object(ai_drafting,'_request',side_effect=old_server):
+                self.assertEqual(ai_drafting.suggest(cues,{'provider':'openai_compatible','model':'m'}),{0:'Verify booking'})
             with patch.dict('os.environ',{},clear=True), self.assertRaises(ValueError):
                 ai_drafting.list_models({'provider':'openai'})
             # Settings page: key is stored per provider, never echoed back.
@@ -499,4 +534,128 @@ class Workflow(unittest.TestCase):
         app.app.test_client().get('/login'); first=app.app.secret_key
         app.app.secret_key=None
         app.app.test_client().get('/login'); self.assertEqual(app.app.secret_key,first); self.assertGreater(len(first),40)
+    def user_id(self,name):
+        with closing(app.db()) as c: return c.execute('SELECT id FROM users WHERE name=?',(name,)).fetchone()[0]
+    def test_jobs(self):
+        for title in ('Everyone reads this','Desk only','Mower only'): self.post('/draft',{'title':title,'steps':'x'})
+        for i in (1,2,3): self.post(f'/approve/{i}')
+        desk=self.member('staff','Desk'); newbie=self.member('staff','Newbie')
+        self.assertEqual(desk.get('/training').data.count(b'<article'),3)  # nothing changes until a job is used
+        self.post('/admin/jobs',{'action':'add','name':'Front desk'}); self.post('/admin/jobs',{'action':'add','name':'Maintenance'})
+        self.assertEqual(self.post('/admin/jobs',{'action':'add','name':'front DESK'}).status_code,409)
+        self.assertEqual(self.post('/admin/jobs',{'action':'add','name':' '}).status_code,400)
+        self.assertEqual(self.post('/admin/jobs',{'action':'save','job':'99','name':'x'}).status_code,404)
+        everyone=[str(self.user_id(n)) for n in ('admin','Desk','Newbie')]
+        save=lambda job,name,procedures,users,listed=('1','2','3'): self.client.post('/admin/jobs',data={'csrf':'test-token','action':'save','job':job,'name':name,'listed_procedure':list(listed),'procedure':procedures,'listed_user':everyone,'user':users})
+        self.assertEqual(save('1','Front desk',['2'],[everyone[1]]).status_code,302); save('2','Maintenance',['3'],[])
+        page=desk.get('/training').data
+        self.assertIn(b'Desk only',page); self.assertIn(b'Everyone reads this',page); self.assertNotIn(b'Mower only',page)
+        self.assertNotIn(b'Desk only',newbie.get('/training').data)
+        self.assertEqual(desk.get('/procedures/3').status_code,403); self.assertEqual(desk.get('/export/3/pdf').status_code,404)
+        self.assertEqual(desk.post('/training/3/complete',data={'csrf':'test-token'}).status_code,403)
+        self.assertEqual(desk.post('/training/2/complete',data={'csrf':'test-token'}).status_code,302)
+        self.assertIn(b"isn't part of your job",self.client.get('/procedures/3').data)  # admins can read it without signing
+        rows=self.client.get('/training/records.csv').data.decode().splitlines()
+        self.assertEqual([r.split(',')[4] for r in rows if r.startswith('Desk,')],['Desk only','Everyone reads this'])
+        self.assertEqual(sum(r.startswith('Newbie,') for r in rows),1); self.assertIn(b'Not assigned',self.client.get('/training/records').data)
+        save('1','Office',[],[everyone[1]],listed=('1','3'))  # a row missing from the form, such as an archived procedure, keeps its job
+        self.assertIn(b'Desk only',desk.get('/training').data); self.assertIn(b'For Office',self.client.get('/').data)
+        self.post('/admin/people',{'action':'add','name':'Hire','username':'hire@example.com','role':'staff','job':'1'})
+        with closing(app.db()) as c: self.assertEqual(app.job_names(c,'user')[self.user_id('Hire')],['Office'])
+        self.assertIn(b'These will go to everyone: Desk only',self.client.get('/admin/jobs').data)
+        self.post('/admin/jobs',{'action':'delete','job':'1'}); self.assertIn(b'Desk only',newbie.get('/training').data)
+        with self.post('/admin/backup') as response: data=response.data
+        self.post('/admin/jobs',{'action':'delete','job':'2'})
+        self.client.post('/admin/restore',data={'csrf':'test-token','confirm':'REPLACE','backup':(io.BytesIO(data),'b.zip')})
+        with closing(app.db()) as c, c:
+            self.assertEqual(app.job_names(c,'procedure'),{3:['Maintenance']})
+            self.assertEqual(c.execute("INSERT INTO jobs(name) VALUES ('Next') RETURNING id").fetchone()[0],3)
+    def test_handbook(self):
+        self.assertEqual(self.client.get('/handbook.pdf').status_code,404)
+        for n in range(1,31):
+            self.post('/draft',{'title':f'Routine {n:02d} <b>','steps':'Do it\nCheck it'}); self.post(f'/approve/{n}')
+        self.post('/draft',{'title':'Unapproved','steps':'x'}); self.post('/procedures/30/archive')
+        response=self.client.get('/handbook.pdf'); self.assertEqual(response.mimetype,'application/pdf')
+        self.assertEqual(response.headers['Cache-Control'],'no-store')
+        pages=lambda data: max(int(n) for n in re.findall(rb'/Count (\d+)',data))
+        self.assertGreaterEqual(pages(response.data),30); self.assertNotIn(b'Unapproved',response.data)
+        with closing(app.db()) as c, c:
+            c.execute("INSERT INTO jobs(name) VALUES ('Desk')"); c.execute('INSERT INTO procedure_jobs SELECT id,1 FROM revisions WHERE id>2')
+        staff=self.member('staff')
+        self.assertEqual(pages(staff.get('/handbook.pdf?job=1').data),3)  # staff can't widen their own handbook
+        self.assertGreaterEqual(pages(self.client.get('/handbook.pdf?job=1').data),30)
+        self.assertEqual(self.client.get('/handbook.pdf?job=9').status_code,404)
+        self.assertEqual(pages(self.client.get('/handbook.pdf?mine=1').data),3)
+    def test_password_reset_command(self):
+        import manage
+        from contextlib import redirect_stdout
+        self.setup_owner()
+        with self.assertRaises(SystemExit) as missing: manage.main(['reset-password','nobody@example.com'])
+        self.assertIn('owner@example.com',str(missing.exception))
+        old=app.app.test_client()
+        def sign_in(client,password):
+            client.get('/login')
+            with client.session_transaction() as s: token=s['csrf']
+            return client.post('/login',data={'csrf':token,'username':'owner@example.com','password':password}).status_code
+        self.assertEqual(sign_in(old,'long-password-123'),302)
+        locked=app.app.test_client()
+        for _ in range(5): sign_in(locked,'wrong')
+        self.assertEqual(sign_in(locked,'long-password-123'),429)
+        out=io.StringIO()
+        with redirect_stdout(out): manage.main(['reset-password','Owner@Example.com'])
+        password=re.search(r'Temporary password for .*: (\S+)',out.getvalue())[1]
+        self.assertEqual(old.get('/').headers['Location'],'/login')
+        self.assertEqual(sign_in(locked,'long-password-123'),401); self.assertEqual(sign_in(locked,password),302)
+        self.assertEqual(locked.get('/').headers['Location'],'/account')
+        with patch.dict('os.environ',{'DATABASE_URL':'postgresql://u:hunter2@db.example.com/x'}): self.assertNotIn('hunter2',manage.where())
+    def test_signed_links(self):
+        # Expected signature produced independently with boto3 for the same inputs.
+        with patch.dict('os.environ',FakeStorage.settings('https://s3.example.com','eu-west-1')):
+            url=storage.sign('PUT','recordings/a b~é.wav',expires=3600,headers={'content-length':5},now=1767225600)
+            self.assertTrue(url.endswith('X-Amz-Signature=088ef9b6cdf268a647d983051f1669e87427b98b27bb1d0bd8d0f94cf5e8426d'),url)
+    def test_direct_upload(self):
+        def start(name='walk.m4a',size=5,client=None): return (client or self.client).post('/recordings/uploads',data={'csrf':'test-token','name':name,'size':size},headers={'Accept':'application/json'})
+        finish=lambda key,client=None: (client or self.client).post('/recordings/uploads/finish',data={'csrf':'test-token','key':key},headers={'Accept':'application/json'})
+        self.assertEqual(start().status_code,409); self.assertIn(b'Not connected',self.client.get('/admin/storage').data)
+        with FakeStorage() as fake, patch.dict('os.environ',fake.env):
+            self.assertIn(b'data-direct-upload',self.client.get('/recordings').data)
+            self.assertIn(b'Everything works',self.post('/admin/storage').data); self.assertFalse(fake.objects)
+            self.assertIn(b'<AllowedOrigin>http://localhost</AllowedOrigin>',fake.cors)
+            fake.cors=b'<C><CORSRule><AllowedOrigin>https://other</AllowedOrigin><AllowedMethod>PUT</AllowedMethod></CORSRule></C>'
+            self.assertIn(b'AllowedOrigins',self.post('/admin/storage').data); self.assertIn(b'https://other',fake.cors)  # existing rules are never replaced
+            self.assertEqual(start('bad.html').status_code,415); self.assertEqual(start(size=0).status_code,400)
+            too_big=start(size=app.MAX_RECORDING+1); self.assertEqual(too_big.status_code,413); self.assertIn('50 MiB',too_big.json['error'])
+            self.assertEqual(start(client=self.member('staff')).status_code,403)
+            first=start().json
+            self.assertEqual(finish(first['key']).status_code,422)
+            self.assertIn('content-length',first['url']); storage.urllib.request.urlopen(storage.urllib.request.Request(first['url'],data=b'audio',method='PUT')).close()
+            self.assertEqual(finish(first['key'],self.member('editor')).status_code,404)
+            self.assertEqual(finish(first['key']).status_code,200); self.assertEqual(finish(first['key']).status_code,404)
+            with patch.object(app,'MAX_LIBRARY',9): self.assertEqual(start().status_code,413)
+            download=self.client.get('/recordings/1'); self.assertEqual(download.status_code,302); self.assertIn('X-Amz-Expires=300',download.headers['Location'])
+            self.assertNotIn('test-secret-key',download.headers['Location'])
+            self.assertEqual(app.app.test_client().get('/recordings/1').headers['Location'],'/login')
+            # The worker reads from storage, and a full backup carries the audio itself.
+            self.post('/recordings/1/transcript'); heard=[]
+            worker.run_one(lambda media: heard.append(media) or 'Check booking'); self.assertEqual(heard,[b'audio'])
+            with self.post('/admin/backup',{'media':'1'}) as response: full=response.data
+            with self.post('/admin/backup') as response: light=response.data
+            # An abandoned upload is cleared a day later.
+            stale=start().json['key']; fake.objects[stale]=b'x'
+            with closing(app.db()) as c, c: c.execute('UPDATE pending_uploads SET created_at=0')
+            start(); self.assertNotIn(stale,fake.objects)
+            fake.down=True; self.assertEqual(self.post('/recordings/1/delete').status_code,502); self.assertIn(b'walk.m4a',self.client.get('/recordings').data)
+            fake.down=False; self.assertEqual(self.post('/recordings/1/delete').status_code,302); self.assertNotIn(first['key'],fake.objects)
+        def restored(data):
+            with closing(app.db()) as c, c:
+                database.begin_write(c); app.backup.restore(c,io.BytesIO(data))
+                return bytes(c.execute('SELECT media FROM recordings').fetchone()[0]), c.execute('SELECT COUNT(*) FROM recording_objects').fetchone()[0]
+        self.assertEqual(restored(full),(b'audio',0)); self.assertEqual(restored(light),(b'',0))
+        with patch.dict('os.environ',fake.env): self.assertEqual(restored(light),(b'',1))
+    def test_validation_tool(self):
+        import validate
+        self.assertEqual(validate.word_error_rate('lock the gate now','lock a gate'),.5)
+        lines=validate.TRANSCRIPT.splitlines(); self.assertEqual(validate.score(lines)[0],[])
+        self.assertEqual(len(validate.score(lines)[1]),3)
+        self.assertIn('range 1 to 3',validate.score(['Test the water'])[0])
 if __name__=='__main__': unittest.main()

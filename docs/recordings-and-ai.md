@@ -10,11 +10,13 @@ A phone is fine. Ask the person to say what they are doing and why, one action a
 
 Go to **Recording library** and choose a WAV, MP3, M4A, MP4, WebM, OGG or FLAC file.
 
-| | Your own server | Hosted on Vercel |
-|---|---|---|
-| Largest file | 50 MiB | About 4 MB |
-| Total storage | 500 MiB | 500 MiB, or your database plan's limit if lower |
-| Automatic transcription | Up to 20 minutes per recording | Needs a worker running elsewhere |
+| | Your own server | Vercel with recording storage | Vercel without it |
+|---|---|---|---|
+| Largest file | 50 MiB | 50 MiB | About 4 MB |
+| Total storage | 500 MiB | 500 MiB | 500 MiB, or your database plan's limit if lower |
+| Automatic transcription | Up to 20 minutes per recording | Needs a worker running elsewhere | Needs a worker running elsewhere |
+
+An admin can [connect recording storage](deployment.md#recording-storage). Uploads then show their progress; keep the page open until yours finishes.
 
 ## Get a transcript
 
@@ -38,7 +40,7 @@ Deleting a recording also deletes its transcript. Procedures keep the lines they
 
 If an admin has set up AI, a **Suggest steps** button appears. The AI ticks lines and proposes wording. Nothing is saved until you press save, and an admin still has to approve it.
 
-Check each suggestion against the original words. AI can drop a safety step or change a number.
+Small local models need more editing than large ones. Check each suggestion against the original words. AI can drop a safety step or change a number.
 
 ## Set up AI (admins)
 

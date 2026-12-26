@@ -21,8 +21,9 @@ from reportlab.lib.units import inch
 from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.platypus import Image as PdfImage
-from reportlab.platypus import KeepTogether, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+from reportlab.platypus import KeepTogether, PageBreak, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 from reportlab.platypus.flowables import Flowable
+from reportlab.platypus.tableofcontents import TableOfContents
 
 FONTS = Path(__file__).parent / 'fonts'
 REGULAR, BOLD = str(FONTS / 'DejaVuSans.ttf'), str(FONTS / 'DejaVuSans-Bold.ttf')
@@ -188,27 +189,38 @@ class CheckBox(Flowable):
         self.canv.setStrokeColor(self.color); self.canv.setLineWidth(1.2); self.canv.rect(0, 0, 11, 11)
 
 
-def pdf(snap):
+def pdf_styles(color):
     if 'Studio' not in pdfmetrics.getRegisteredFontNames():
         pdfmetrics.registerFont(TTFont('Studio', REGULAR)); pdfmetrics.registerFont(TTFont('Studio-Bold', BOLD))
-    brand, accent, muted = snap['brand'], HexColor(snap['brand'][3]), HexColor('#52656d')
+    accent, muted = HexColor(color), HexColor('#52656d')
     body = ParagraphStyle('body', fontName='Studio', fontSize=11, leading=16, wordWrap='LTR', splitLongWords=1)
-    small = ParagraphStyle('small', parent=body, fontSize=8.5, leading=12, textColor=muted)
-    warn = ParagraphStyle('warn', parent=body, fontSize=10, leading=14, textColor=HexColor('#704a16'))
-    title = ParagraphStyle('title', parent=body, fontName='Studio-Bold', fontSize=19, leading=25)
-    org = ParagraphStyle('org', parent=body, fontName='Studio-Bold', textColor=accent)
+    return {'accent': accent, 'muted': muted, 'body': body,
+            'small': ParagraphStyle('small', parent=body, fontSize=8.5, leading=12, textColor=muted),
+            'warn': ParagraphStyle('warn', parent=body, fontSize=10, leading=14, textColor=HexColor('#704a16')),
+            'title': ParagraphStyle('title', parent=body, fontName='Studio-Bold', fontSize=19, leading=25),
+            'org': ParagraphStyle('org', parent=body, fontName='Studio-Bold', textColor=accent)}
 
-    def p(text, style): return Paragraph(escape(clean(text)), style)
-    logo = logo_image(snap)
-    story = []
-    if logo:
-        buffer = io.BytesIO(); logo.save(buffer, 'PNG'); buffer.seek(0)
-        scale = min(180 / logo.width, 54 / logo.height)
-        story += [PdfImage(buffer, logo.width * scale, logo.height * scale, hAlign='LEFT'), Spacer(1, 8)]
-    approved = f' · Approved {snap["approved_at"][:10]}' if snap['approved_at'] else ''
-    story += [p(f'{brand[1]} — {brand[2]}', org), Spacer(1, 4), p(snap['title'], title), Spacer(1, 4),
-              p(f'Revision {snap["revision"]}{approved}', small), Spacer(1, 14)]
-    grouped, sources = rules_by_step(snap), snap['sources'] or []
+
+def para(text, style): return Paragraph(escape(clean(text)), style)
+
+
+def logo_flowable(logo, width, height):
+    """Logo scaled to fit, or None. Takes the stored image bytes."""
+    image = logo_image({'logo': logo})
+    if not image: return None
+    buffer = io.BytesIO(); image.save(buffer, 'PNG'); buffer.seek(0)
+    scale = min(width / image.width, height / image.height)
+    return PdfImage(buffer, image.width * scale, image.height * scale, hAlign='LEFT')
+
+
+def approval_line(snap):
+    return f'Revision {snap["revision"]}' + (f' · Approved {snap["approved_at"][:10]}' if snap['approved_at'] else '')
+
+
+def pdf_steps(snap, style):
+    """Steps, exceptions and sign-off line, shared by the checklist and the handbook."""
+    body, small, warn, accent, muted = (style[k] for k in ('body', 'small', 'warn', 'accent', 'muted'))
+    story, grouped, sources = [], rules_by_step(snap), snap['sources'] or []
     for n, step in enumerate(snap['steps']):
         block = []
         for condition, action in grouped.get(n, []):
@@ -216,25 +228,79 @@ def pdf(snap):
                            Paragraph(f'{escape(clean(action))} <font name="Studio-Bold">Then stop here.</font>', warn)]]], colWidths=[6.5 * inch])
             box.setStyle(TableStyle([('BACKGROUND', (0, 0), (-1, -1), HexColor('#fff8e8')), ('BOX', (0, 0), (-1, -1), .7, HexColor('#e9d4aa')), ('LEFTPADDING', (0, 0), (-1, -1), 10)]))
             block += [box, Spacer(1, 6)]
-        cell = [p(step, body)]
+        cell = [para(step, body)]
         if n < len(sources) and sources[n]:
-            cell.append(p(f'Source: recording {snap["recording"]}, {cue_label(sources[n])}', small))
+            cell.append(para(f'Source: recording {snap["recording"]}, {cue_label(sources[n])}', small))
         row = Table([[CheckBox(accent), Paragraph(f'<font name="Studio-Bold">{n+1}</font>', body), cell]], colWidths=[24, 28, 6.5 * inch - 52])
         row.setStyle(TableStyle([('VALIGN', (0, 0), (-1, -1), 'TOP'), ('LINEBELOW', (0, 0), (-1, -1), .5, HexColor('#cbd7db')), ('BOTTOMPADDING', (0, 0), (-1, -1), 8)]))
         story.append(KeepTogether(block + [row, Spacer(1, 4)]))
     sign = Table([['Completed by', '', 'Date', '']], colWidths=[1.1 * inch, 3 * inch, .6 * inch, 1.8 * inch], rowHeights=[34])
     sign.setStyle(TableStyle([('FONT', (0, 0), (-1, -1), 'Studio', 9), ('TEXTCOLOR', (0, 0), (-1, -1), muted), ('VALIGN', (0, 0), (-1, -1), 'BOTTOM'),
                               ('LINEBELOW', (1, 0), (1, 0), .7, muted), ('LINEBELOW', (3, 0), (3, 0), .7, muted)]))
-    story += [Spacer(1, 12), sign]
+    return story + [Spacer(1, 12), sign]
 
-    def footer(canvas, doc):
-        canvas.setStrokeColor(accent); canvas.setLineWidth(3); canvas.line(inch, letter[1] - .6 * inch, letter[0] - inch, letter[1] - .6 * inch)
-        canvas.setFont('Studio', 8); canvas.setFillColor(muted)
-        canvas.drawString(inch, .55 * inch, f'Revision {snap["revision"]} · Brand revision {brand[0]}')
+
+def pdf_page(style, label):
+    """Page decoration: accent rule on top, `label` and page number at the bottom."""
+    def draw(canvas, doc):
+        canvas.setStrokeColor(style['accent']); canvas.setLineWidth(3); canvas.line(inch, letter[1] - .6 * inch, letter[0] - inch, letter[1] - .6 * inch)
+        canvas.setFont('Studio', 8); canvas.setFillColor(style['muted'])
+        canvas.drawString(inch, .55 * inch, label)
         canvas.drawRightString(letter[0] - inch, .55 * inch, f'Page {doc.page}')
+    return draw
+
+
+def pdf(snap):
+    brand = snap['brand']
+    style = pdf_styles(brand[3])
+    logo = logo_flowable(snap['logo'], 180, 54)
+    story = [logo, Spacer(1, 8)] if logo else []
+    story += [para(f'{brand[1]} — {brand[2]}', style['org']), Spacer(1, 4), para(snap['title'], style['title']), Spacer(1, 4),
+              para(approval_line(snap), style['small']), Spacer(1, 14)] + pdf_steps(snap, style)
+    page = pdf_page(style, f'Revision {snap["revision"]} · Brand revision {brand[0]}')
     out = io.BytesIO()
     SimpleDocTemplate(out, pagesize=letter, leftMargin=inch, rightMargin=inch, topMargin=.85 * inch, bottomMargin=.85 * inch,
-                      title=clean(snap['title']), author=clean(brand[1]), creator=clean(brand[2]), invariant=1).build(story, onFirstPage=footer, onLaterPages=footer)
+                      title=clean(snap['title']), author=clean(brand[1]), creator=clean(brand[2]), invariant=1).build(story, onFirstPage=page, onLaterPages=page)
+    return out.getvalue()
+
+
+# --- handbook ---------------------------------------------------------------------------------------
+
+class HandbookDoc(SimpleDocTemplate):
+    """Feeds each procedure heading to the contents page and the PDF's own outline."""
+    def afterFlowable(self, flowable):
+        entry = getattr(flowable, 'entry', None)
+        if entry:
+            name, title = entry
+            self.canv.bookmarkPage(name)
+            self.canv.addOutlineEntry(title, name)
+            self.notify('TOCEntry', (0, escape(title), self.page, name))
+
+
+def handbook(entries, brand, logo, label, printed):
+    """Cover with contents, then each procedure on a new page.
+
+    `entries` is [(snapshot, [job names])]. The book uses today's `brand`; every procedure states its own
+    approved revision, so a page can be matched to the records.
+    """
+    style = pdf_styles(brand[3])
+    entries = sorted(entries, key=lambda entry: (entry[0]['title'].casefold(), entry[0]['revision']))
+    contents = TableOfContents(dotsMinLevel=0, levelStyles=[ParagraphStyle('contents', parent=style['body'], leftIndent=0, rightIndent=30, spaceBefore=5)])
+    image = logo_flowable(logo, 260, 90)
+    story = [image, Spacer(1, 14)] if image else []
+    count = f'{len(entries)} procedure' + ('' if len(entries) == 1 else 's')
+    story += [para(f'{brand[1]} — {brand[2]}', style['org']), Spacer(1, 6),
+              para('Staff handbook' + (f': {label}' if label else ''), ParagraphStyle('cover', parent=style['title'], fontSize=26, leading=33)), Spacer(1, 6),
+              para(f'{count} · Printed {printed}. Compare revision numbers with the site before relying on an old copy.', style['small']), Spacer(1, 22),
+              para('Contents', ParagraphStyle('heading', parent=style['title'], fontSize=14, leading=20)), contents]
+    for snap, jobs in entries:
+        heading = para(snap['title'], style['title'])
+        heading.entry = (f'r{snap["revision"]}', clean(snap['title']))
+        story += [PageBreak(), heading, Spacer(1, 4), para(f'{approval_line(snap)} · For {", ".join(jobs) if jobs else "everyone"}', style['small']), Spacer(1, 14), *pdf_steps(snap, style)]
+    page = pdf_page(style, f'Printed {printed} · Brand revision {brand[0]}')
+    out = io.BytesIO()
+    HandbookDoc(out, pagesize=letter, leftMargin=inch, rightMargin=inch, topMargin=.85 * inch, bottomMargin=.85 * inch, title=clean(f'Staff handbook — {brand[1]}'),
+                author=clean(brand[1]), creator=clean(brand[2]), invariant=1).multiBuild(story, onFirstPage=page, onLaterPages=page)
     return out.getvalue()
 
 

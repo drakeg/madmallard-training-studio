@@ -8,7 +8,7 @@ import time
 import secrets
 from contextlib import closing
 import database
-from app import db, load_snapshot
+from app import db, load_media, load_snapshot
 from transcription import transcribe
 from video import render
 
@@ -26,9 +26,8 @@ def run_one(adapter=transcribe):
             return False
         i = row[0]
         c.execute("UPDATE transcription_jobs SET status='running',token=?,lease_until=?,error=NULL WHERE recording=?", (token, now+LEASE_SECONDS,i))
-        media = c.execute('SELECT media FROM recordings WHERE id=?',(i,)).fetchone()[0]
     try:
-        body = adapter(media)
+        body = adapter(load_media(i))
         if not body.strip():
             raise ValueError('No speech transcript was produced.')
     except Exception as exc:

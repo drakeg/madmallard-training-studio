@@ -1,0 +1,15 @@
+{% extends "base.html" %}
+{% block title %}Jobs | {{brand[2]}}{% endblock %}
+{% block content %}
+<header class="page-heading"><div><p class="eyebrow">Administration</p><h1>Jobs</h1><p>Give each job its own procedures, so people only see and sign off what they need. A procedure that isn't ticked for any job goes to everyone.</p></div></header>
+<div class="workspace-grid"><div class="stack"><section class="panel"><h2>Add a job</h2><form method="post"><input type="hidden" name="csrf" value="{{csrf()}}"><label>Name<input name="name" required maxlength="60" placeholder="e.g. Front desk"></label><button name="action" value="add">Add job</button></form></section>
+{% if rows %}<section class="panel"><h2>For everyone</h2>{% if everyone %}<ul class="history">{% for title in everyone %}<li>{{title}}</li>{% endfor %}</ul>{% else %}<p class="muted">Every procedure belongs to a job.</p>{% endif %}</section>{% endif %}</div>
+<div class="stack">{% if not rows %}<section class="panel empty"><h2>No jobs yet</h2><p>Right now everyone gets every approved procedure. That suits a small team. Add jobs such as Front desk or Maintenance when people need different training.</p></section>{% endif %}
+{% for job, name in rows %}<section class="panel" id="job-{{job}}" aria-label="{{name}}"><h2>{{name}}</h2>{% if saved == job %}<p role="status"><strong>Saved.</strong></p>{% endif %}
+{% macro choices(kind, items) %}{% for i, label in items %}<input type="hidden" name="listed_{{kind}}" value="{{i}}"><label class="choice"><input type="checkbox" name="{{kind}}" value="{{i}}" {% if (i, job) in links[kind] %}checked{% endif %}>{{label}}</label>{% endfor %}{% endmacro %}
+<form method="post"><input type="hidden" name="csrf" value="{{csrf()}}"><input type="hidden" name="job" value="{{job}}"><label>Name<input name="name" value="{{name}}" required maxlength="60"></label>
+<div class="job-choices"><fieldset><legend>Procedures</legend>{{choices('procedure', procedures)}}{% if not procedures %}<p class="muted">Write a procedure first.</p>{% endif %}</fieldset><fieldset><legend>People</legend>{{choices('user', staff)}}</fieldset></div>
+<div class="actions"><button name="action" value="save">Save {{name}}</button></div></form>
+<p><a href="/handbook.pdf?job={{job}}">Print the {{name}} handbook (PDF)</a></p>
+<form method="post" onsubmit="return confirm(this.dataset.warning)" data-warning="Delete the job {{name}}? People and procedures stay.{% if only[job] %} These will go to everyone: {{only[job]|join(', ')}}.{% endif %}"><input type="hidden" name="csrf" value="{{csrf()}}"><input type="hidden" name="job" value="{{job}}"><button class="link" name="action" value="delete">Delete job</button></form></section>{% endfor %}</div></div>
+{% endblock %}

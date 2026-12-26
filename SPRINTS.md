@@ -33,7 +33,7 @@ The story names who it is for, has acceptance criteria someone else could check,
 | 5 | Branded outputs: PDF, diagram, video, offline package | In review |
 | 6 | Flexible editing and a complete hosted workflow | In review |
 | 7 | Backup, restore and in-app documentation | In review |
-| 8 | Pilot readiness | Next |
+| 8 | Pilot readiness | In review; three checks need the owner |
 | 9 | Pilot and paid launch | Planned |
 
 ## Sprint 4: Staff accounts, roles and sign-off (in review)
@@ -69,15 +69,15 @@ The story names who it is for, has acceptance criteria someone else could check,
 - One-file backup and restore that also moves between SQLite and Postgres. *Done when a damaged file changes nothing.* (L)
 - Nine guides covering staff, editors, admins, hosting and troubleshooting, shown in the app by role and linked from each page. (L)
 
-## Sprint 8: Pilot readiness (next)
+## Sprint 8: Pilot readiness (in review)
 **Goal:** a stranger at a real park gets from sign-up to first staff sign-off in under an hour.
 
-- As an editor I can upload a full-length recording to the hosted site. *Accept: 50 MiB uploads straight to object storage, bypassing Vercel's request limit; private links; deletion works.* (L)
-- As an admin I choose which procedures apply to which job, such as front desk or maintenance. *Accept: My training and records only show assigned procedures.* (M)
-- As an admin I can reset a forgotten sole-admin password from the server. *Accept: a documented command; no web route.* (S)
-- As a manager I can print the whole handbook as one PDF with a contents page. (M)
-- As the team we have validated transcription with a real Whisper model and real park audio. *Accept: three recordings, error notes, timing on ordinary hardware.* (M)
-- As the team we have validated AI drafting with each provider. *Accept: a recorded result per provider on the same transcript.* (M)
+- As an editor I can upload a full-length recording to the hosted site. *Accept: 50 MiB uploads straight to object storage, bypassing Vercel's request limit; private links; deletion works.* (L) Built and tested against a local S3 server; not yet tried with a real bucket on Vercel.
+- As an admin I choose which procedures apply to which job, such as front desk or maintenance. *Accept: My training and records only show assigned procedures.* (M) Done.
+- As an admin I can reset a forgotten sole-admin password from the server. *Accept: a documented command; no web route.* (S) Done.
+- As a manager I can print the whole handbook as one PDF with a contents page. (M) Done.
+- As the team we have validated transcription with a real Whisper model and real park audio. *Accept: three recordings, error notes, timing on ordinary hardware.* (M) Partly done: a real model runs in CI on sample speech. Real park recordings are still needed. See [results](validation/RESULTS.md).
+- As the team we have validated AI drafting with each provider. *Accept: a recorded result per provider on the same transcript.* (M) Partly done: local models run in CI. ChatGPT, Claude and Gemini need keys.
 
 ## Sprint 9: Pilot and paid launch (planned)
 **Goal:** one park pays.
@@ -92,6 +92,6 @@ The story names who it is for, has acceptance criteria someone else could check,
 | Risk | Response |
 |---|---|
 | Demand is unproven | Recruit the pilot park before building past Sprint 8 |
-| Vercel's 4.5 MB limit blocks media | Transcript paste works now; object storage in Sprint 8 |
+| Vercel's 4.5 MB limit blocks media | Direct uploads to object storage; transcript paste needs no storage |
 | AI drops a safety step | Suggestions are never saved automatically, sources stay visible, approval is admin-only |
 | Sign-off mistaken for proof of skill | Stated in the staff and editor guides |

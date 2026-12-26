@@ -1,0 +1,65 @@
+# Runs real speech and AI models, which the unit tests replace with stand-ins. Results are in the job summary.
+name: Validate models
+on:
+  workflow_dispatch:
+  pull_request:
+    paths: [transcription.py, ai_drafting.py, drafting.py, validate.py, .github/workflows/validate-models.yml]
+permissions:
+  contents: read
+jobs:
+  whisper:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.15'
+      - run: pip install -r requirements.txt
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg espeak-ng
+      - name: Build the same whisper.cpp as the worker image
+        run: |
+          git clone --depth 1 --branch v1.8.3 https://github.com/ggml-org/whisper.cpp.git /tmp/whisper
+          test "$(git -C /tmp/whisper rev-parse HEAD)" = 2eeeba56e9edd762b4b38467bab96c2517163158
+          cmake -S /tmp/whisper -B /tmp/whisper/build -DBUILD_SHARED_LIBS=OFF -DGGML_NATIVE=OFF -DWHISPER_BUILD_TESTS=OFF
+          cmake --build /tmp/whisper/build --target whisper-cli -j4
+      - name: Prepare recordings
+        run: |
+          mkdir /tmp/audio && cd /tmp/audio
+          curl -fsSL -o base.en.bin https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.en.bin
+          curl -fsSL -o tiny.en.bin https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny.en.bin
+          cp /tmp/whisper/samples/jfk.wav human-speech.wav
+          echo "And so my fellow Americans, ask not what your country can do for you, ask what you can do for your country." > human-speech.txt
+          (cd "$GITHUB_WORKSPACE" && python -c "import validate; print(validate.TRANSCRIPT)") > pool-closing.txt
+          espeak-ng -v en-us -s 150 -f pool-closing.txt -w pool-closing.wav
+          cp pool-closing.txt pool-closing-noisy.txt
+          ffmpeg -v error -i pool-closing.wav -f lavfi -i "anoisesrc=color=pink:amplitude=0.05" -filter_complex "amix=inputs=2:duration=first" -c:a aac -b:a 64k pool-closing-noisy.m4a
+          for n in $(seq 40); do echo "file 'human-speech.wav'"; done > list.txt
+          ffmpeg -v error -f concat -i list.txt -c copy seven-minutes.wav
+      - name: Transcribe
+        run: |
+          for model in tiny.en base.en; do
+            WHISPER_BIN=/tmp/whisper/build/bin/whisper-cli WHISPER_MODEL=/tmp/audio/$model.bin python validate.py whisper /tmp/audio/human-speech.wav /tmp/audio/pool-closing.wav /tmp/audio/pool-closing-noisy.m4a /tmp/audio/seven-minutes.wav | tee -a "$GITHUB_STEP_SUMMARY"
+            echo >> "$GITHUB_STEP_SUMMARY"
+          done
+        shell: bash
+  local-ai:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.15'
+      - run: pip install -r requirements.txt
+      - run: curl -fsSL https://ollama.com/install.sh | sh
+      - name: Draft with small local models
+        run: |
+          curl -fsS http://127.0.0.1:11434/api/tags > /dev/null 2>&1 || (ollama serve > /tmp/ollama.log 2>&1 &)
+          for n in $(seq 20); do curl -fsS http://127.0.0.1:11434/api/tags > /dev/null 2>&1 && break; sleep 1; done
+          curl -fsS http://127.0.0.1:11434/api/tags
+          for model in llama3.2:3b qwen2.5:3b; do
+            ollama pull "$model" > /dev/null 2>&1
+            python validate.py ai --provider ollama --model "$model" | tee -a "$GITHUB_STEP_SUMMARY" || true # a dropped fact is a finding, not a broken build
+            # The same model through the OpenAI-compatible path that LM Studio uses.
+            python -c "import validate; validate.run_ai([{'provider':'openai_compatible','model':'$model','endpoint':'http://127.0.0.1:11434/v1'}])" | tee -a "$GITHUB_STEP_SUMMARY"
+          done
+        shell: bash
