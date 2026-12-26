@@ -1,29 +1,97 @@
-# Sprints
-- Sprint 0 (merged): Docker, SQLite, manual procedure draft, approval, checklist and Mermaid source; CI.
-- Sprint 1 (owner access merged; recording library merged): authenticated access, recording upload and local whisper.cpp transcription with timestamps.
-- Sprint 2: customer brand profile and preview GUI; structured AI drafting and explicit source references, decisions and exceptions.
-- Sprint 3: branded printable and diagram outputs; procedure identity, current revision tracking, printable PDF and rendered Mermaid.
-- Sprint 4: branded video and portable package; HyperFrames integration, atomic export bundles, video rendering tests.
-- Sprint 5: end-to-end white-label acceptance gate; fictional RV park demo and pilot validation.
+# Agile project plan
 
-- White-label MVP increment (merged): persisted customer names/color, portal labels and approval snapshots. Next: logo assets, preview, consistent PDF/video and portable package.
+**Product goal.** An independent RV park can capture how its best people work, approve it, train seasonal staff on it, and show who has signed it off, without outside help.
 
-- Local transcription increment (merged): host FFmpeg/whisper CLI adapter, timestamped SRT persistence and authenticated UI. Next: Docker worker, queue, real-model validation and source-linked drafting.
+**First customer.** Owner or manager of one park with roughly 3 to 25 seasonal staff. The $549 pilot price is a hypothesis and has not been tested.
 
-- Worker increment (merged): durable queue, retry/status UI and optional Docker transcription profile.
+## How we work
 
-- Sprint 2 source-linked editor (merged): select timestamped cues, edit instructions, retain original source and require approval. Next: structured AI drafting adapter and exception handling.
+- **Sprint size.** Large batches: build a lot, test, fix, repeat. A sprint ends when its goal is met, not on a date.
+- **Board.** This file holds sprint goals and stories. [BACKLOG.md](BACKLOG.md) holds everything not yet scheduled, in priority order. [RELEASES.md](RELEASES.md) records what shipped.
+- **Review.** Each batch is one PR. The PR lists what was tested and what was not.
+- **Estimates.** S, M or L. An L story that can't be finished in one PR gets split.
 
-- Procedure revision lifecycle (merged): stable identity, parent links, corrections, latest-only approval and preserved historical exports.
+### Definition of ready
+The story names who it is for, has acceptance criteria someone else could check, and needs no paid service without approval.
 
-- Sprint 2 local AI drafting (in review): optional Ollama adapter, database-backed model settings, validated suggestions and manual review. Next: real-model verification and decisions/exceptions.
+### Definition of done
+- Tests pass on SQLite and Postgres, and the Docker images build in CI.
+- New pages work by keyboard and at 390 px wide, and were looked at in a real browser.
+- New routes state which role may use them. Anything unlisted is admin-only.
+- The matching page in `docs/` is updated. It is also the in-app help.
+- Existing data upgrades automatically, and backup and restore covers any new table.
 
-- Structured exceptions (in review): revisioned stop rules, checklist and Mermaid source branches, regression tests.
+## Status
 
-- UX/UI overhaul (in review): shared templates and navigation, responsive workspace, dashboard summaries, recording cards, brand preview and accessible form styles. Next: browser visual QA, workflow usability and customer logo assets.
+| Sprint | Goal | Status |
+|---|---|---|
+| 0 | Manual procedure to approved checklist | Merged |
+| 1 | Owner sign-in, recordings and local transcription | Merged |
+| 2 | Source-linked drafting, exceptions, branding, AI providers | Merged, AI providers in PR #26 |
+| 3 | Durable hosting: Postgres, login throttling, logo | Merged |
+| 4 | Staff accounts, roles and training sign-off | In review |
+| 5 | Branded outputs: PDF, diagram, video, offline package | In review |
+| 6 | Flexible editing and a complete hosted workflow | In review |
+| 7 | Backup, restore and in-app documentation | In review |
+| 8 | Pilot readiness | Next |
+| 9 | Pilot and paid launch | Planned |
 
-- Handbook identity refinement (in review): procedure register, draft worksheet, editorial typography, source cue annotations, shared design contract.
+## Sprint 4: Staff accounts, roles and sign-off (in review)
+**Goal:** every person signs in as themselves, and a manager can prove who has read what.
 
-- Campground identity and admin console (in review): field-guide visuals, owner settings, account management and activity summary.
+- As an admin I can add, deactivate and re-role people and reset passwords. *Done when the last admin can't lock themselves out, and temporary passwords must be replaced.* (L)
+- As staff I see only current approved procedures and can sign them off. *Done when drafts, old revisions and admin pages are refused, not just hidden.* (M)
+- As a manager I see who is complete, out of date or not started, and can export it. *Done when approving a correction marks earlier sign-offs "Updated".* (M)
+- As the existing owner I keep my login after upgrading. (S)
 
-- Hosted production hardening (in review): durable Neon Postgres (merged), login throttling, session revocation, customer logo/favicon per brand revision, recording deletion. Next: staff accounts and roles, backup/restore, scalable media storage.
+## Sprint 5: Branded outputs (in review)
+**Goal:** one approved revision produces every format, all matching.
+
+- Printable PDF with tick boxes, exceptions and sign-off line. (M)
+- Flow diagram as SVG, shown on the page and downloadable. (M)
+- Captioned MP4 made by the worker, with retry on failure. (L)
+- Offline ZIP with HTML index and checksum manifest. *Done when the same revision always gives an identical file with no vendor branding.* (M)
+
+**Decision:** video uses FFmpeg with our own slides instead of HyperFrames. It needs no browser or Node runtime in the worker, and shares fonts and layout data with the PDF. Revisit if customers ask for motion or narration.
+
+## Sprint 6: Flexible editing and hosted workflow (in review)
+**Goal:** every feature that can work on Vercel does, and corrections aren't limited to rewording.
+
+- Add, remove and reorder steps while sources and exceptions follow their step. (M)
+- Paste SRT, WebVTT or plain-text transcripts, so drafting works without a worker. (M)
+- Point a worker at the hosted database, with `--once` so Neon can go idle. (S)
+- No `TRAINING_SECRET` needed; a key is created and stored. (S)
+- Archive procedures, setup guide, sample procedures, readable error pages. (M)
+
+## Sprint 7: Backup, restore and documentation (in review)
+**Goal:** a new admin can set up and run the site without asking us.
+
+- One-file backup and restore that also moves between SQLite and Postgres. *Done when a damaged file changes nothing.* (L)
+- Nine guides covering staff, editors, admins, hosting and troubleshooting, shown in the app by role and linked from each page. (L)
+
+## Sprint 8: Pilot readiness (next)
+**Goal:** a stranger at a real park gets from sign-up to first staff sign-off in under an hour.
+
+- As an editor I can upload a full-length recording to the hosted site. *Accept: 50 MiB uploads straight to object storage, bypassing Vercel's request limit; private links; deletion works.* (L)
+- As an admin I choose which procedures apply to which job, such as front desk or maintenance. *Accept: My training and records only show assigned procedures.* (M)
+- As an admin I can reset a forgotten sole-admin password from the server. *Accept: a documented command; no web route.* (S)
+- As a manager I can print the whole handbook as one PDF with a contents page. (M)
+- As the team we have validated transcription with a real Whisper model and real park audio. *Accept: three recordings, error notes, timing on ordinary hardware.* (M)
+- As the team we have validated AI drafting with each provider. *Accept: a recorded result per provider on the same transcript.* (M)
+
+## Sprint 9: Pilot and paid launch (planned)
+**Goal:** one park pays.
+
+- Run a two-week pilot with one real park; record where they get stuck. (L)
+- White-label acceptance run from [WHITE_LABEL.md](WHITE_LABEL.md) with a full fictional brand. (M)
+- Decide pricing from pilot evidence, and choose hosted, self-installed or both. (M)
+- Tag v1.0.0 with release notes and a tested upgrade path. (S)
+
+## Risks
+
+| Risk | Response |
+|---|---|
+| Demand is unproven | Recruit the pilot park before building past Sprint 8 |
+| Vercel's 4.5 MB limit blocks media | Transcript paste works now; object storage in Sprint 8 |
+| AI drops a safety step | Suggestions are never saved automatically, sources stay visible, approval is admin-only |
+| Sign-off mistaken for proof of skill | Stated in the staff and editor guides |

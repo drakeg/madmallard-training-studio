@@ -1,0 +1,5 @@
+{% extends "base.html" %}
+{% block title %}Help | {{brand[2]}}{% endblock %}
+{% block content %}{% if not body %}<header class="page-heading"><div><h1>Help</h1><p>Guides for the parts of Training Studio your account can use.</p></div></header>
+<section class="register" aria-label="Help topics">{% for slug_, title, _, summary in topics %}<article class="register-entry"><h3><a href="/help/{{slug_}}">{{title}}</a></h3><p class="entry-note">{{summary}}</p></article>{% endfor %}</section>
+{% else %}<div class="help-grid"><nav class="help-nav" aria-label="Help topics"><a href="/help">All help</a>{% for slug_, title, _, _s in topics %}<a href="/help/{{slug_}}" {% if slug_==slug %}aria-current="page"{% endif %}>{{title}}</a>{% endfor %}</nav><article class="help-body">{{body|safe}}</article></div>{% endif %}{% endblock %}

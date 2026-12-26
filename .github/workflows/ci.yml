@@ -11,8 +11,14 @@ jobs:
         with:
           python-version: '3.15'
       - run: pip install -r requirements.txt
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg
       - run: python -m unittest -v
       - run: docker compose build
+      - name: Container starts and answers
+        run: |
+          docker compose up -d studio
+          for n in $(seq 20); do curl -fsS http://localhost:8098/health && exit 0; sleep 1; done
+          docker compose logs studio; exit 1
       - run: docker compose --profile transcription config --quiet
       - run: docker compose --profile transcription build worker
   postgres:
@@ -33,4 +39,5 @@ jobs:
         with:
           python-version: '3.15'
       - run: pip install -r requirements.txt
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg
       - run: python -m unittest -v

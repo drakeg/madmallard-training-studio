@@ -1,9 +1,11 @@
-import os, tempfile, unittest, io
+import hashlib, io, json, os, re, shutil, tempfile, unittest, zipfile
+from xml.etree import ElementTree
 from contextlib import closing
 from unittest.mock import patch
 from pathlib import Path
 import app
 import database
+import renderers
 import worker
 class Workflow(unittest.TestCase):
     def setUp(self):
@@ -14,11 +16,17 @@ class Workflow(unittest.TestCase):
             with closing(database.PostgresConnection(database.database_url())) as c, c:
                 c.execute('DROP SCHEMA public CASCADE'); c.execute('CREATE SCHEMA public')
             database._pg_ready.clear()
-        self.client=app.app.test_client()
-        with self.client.session_transaction() as s:
-            s['owner']=True
-            s['csrf']='test-token'
-            s['sv']=1
+        app.app.secret_key='test-secret'
+        self.client=self.member('admin')
+    def member(self,role,name=None):
+        name=name or role
+        with closing(app.db()) as c, c:
+            i=c.execute('INSERT INTO users(username,name,password_hash,role) VALUES (?,?,?,?) RETURNING id',(f'{name}@example.com',name,'unusable',role)).fetchone()[0]
+        client=app.app.test_client()
+        with client.session_transaction() as s: s.update(uid=i,csrf='test-token',sv=1)
+        return client
+    def no_users(self):
+        with closing(app.db()) as c, c: c.execute('DELETE FROM users')
     def post(self,url,data=None):
         return self.client.post(url,data={**(data or {}),'csrf':'test-token'})
     def test_approval_and_exports(self):
@@ -35,6 +43,7 @@ class Workflow(unittest.TestCase):
         self.assertEqual(self.post('/approve/999').status_code,404)
         self.assertEqual(self.client.get('/health').status_code,200)
     def test_owner_access(self):
+        self.no_users()
         self.client=app.app.test_client()
         self.assertEqual(self.client.get('/').status_code,302)
         self.assertEqual(self.client.post('/draft',data={}).status_code,403)
@@ -70,6 +79,7 @@ class Workflow(unittest.TestCase):
         self.assertEqual(self.client.get('/recordings/1').status_code,302)
         self.assertEqual(self.client.get('/recordings').status_code,302)
     def setup_owner(self):
+        self.no_users()
         self.client=app.app.test_client()
         self.client.get('/setup')
         with self.client.session_transaction() as s: token=s['csrf']
@@ -93,9 +103,9 @@ class Workflow(unittest.TestCase):
         with other.session_transaction() as s: other_token=s['csrf']
         self.assertEqual(self.login(other,other_token).status_code,302)
         self.assertEqual(other.get('/').status_code,200)
-        self.client.get('/admin/account')
+        self.client.get('/account')
         with self.client.session_transaction() as s: token=s['csrf']
-        self.assertEqual(self.client.post('/admin/sessions/revoke',data={'csrf':token}).status_code,302)
+        self.assertEqual(self.client.post('/account/sessions/revoke',data={'csrf':token}).status_code,302)
         self.assertEqual(other.get('/').status_code,302)
         self.assertEqual(self.client.get('/').status_code,302)
     def test_brand_assets(self):
@@ -125,7 +135,7 @@ class Workflow(unittest.TestCase):
         with app.closing(app.db()) as c:
             self.assertIsNone(c.execute('SELECT 1 FROM transcription_jobs WHERE recording=1').fetchone())
         self.client=app.app.test_client()
-        self.assertEqual(self.client.post('/recordings/2/delete').status_code,302)
+        self.assertEqual(self.client.post('/recordings/2/delete').status_code,403)
     def test_brand_snapshots(self):
         self.assertEqual(self.post('/branding',{'organization':'Pine Ridge','portal':'Staff Academy','primary_color':'#234d42'}).status_code,302)
         self.assertIn(b'Staff Academy',self.client.get('/').data)
@@ -194,8 +204,8 @@ class Workflow(unittest.TestCase):
         self.assertEqual(self.post('/revisions/2/edit',{'title':'Arrival','step':'Verify booking'}).status_code,302)
         self.assertEqual(self.post('/approve/2').status_code,409)
         self.assertEqual(self.post('/approve/3').status_code,302)
-        self.assertIn(b'Historical approved',self.client.get('/').data)
-        self.assertIn(b'Current approved',self.client.get('/').data)
+        page=self.client.get('/').data
+        self.assertIn(b'Historical approved',page); self.assertIn(b'Current approved',page)
         self.assertEqual(self.client.get('/export/1/checklist').data,original)
         self.assertIn(b'Verify booking',self.client.get('/export/3/checklist').data)
         self.assertEqual(self.post('/revisions/3/edit',{'title':'Arrival','step':['One','Two']}).status_code,400)
@@ -232,7 +242,6 @@ class Workflow(unittest.TestCase):
         with patch.dict('os.environ',{'VERCEL':'1'}):
             self.assertEqual(self.client.get('/settings/ai').status_code,200)
     def test_ai_providers(self):
-        from unittest.mock import MagicMock
         import ai_drafting
         def fake(url, payload=None, headers=None, timeout=0):
             calls.append((url,payload,headers))
@@ -304,7 +313,7 @@ class Workflow(unittest.TestCase):
         self.assertIn(b'Admin console',self.client.get('/').data)
         anonymous=app.app.test_client()
         self.assertEqual(anonymous.get('/admin').status_code,302)
-        self.assertEqual(anonymous.get('/admin/account').status_code,302)
+        self.assertEqual(anonymous.get('/account').status_code,302)
         with patch.dict('os.environ',{'VERCEL':'1'}):
             self.assertEqual(self.client.get('/admin').status_code,200)
             self.assertEqual(app.app.test_client().get('/admin').status_code,302)
@@ -325,4 +334,169 @@ class Workflow(unittest.TestCase):
             self.assertEqual(database.database_url(), 'postgres://b')
         with patch.dict('os.environ', {'DATABASE_URL':'postgres://a','POSTGRES_URL':'postgres://b'}, clear=True):
             self.assertEqual(database.database_url(), 'postgres://a')
+    def srt(self):
+        return '1\n00:00:01,000 --> 00:00:03,000\nCheck booking\n\n2\n00:00:04,000 --> 00:00:06,000\nLeave packet'
+    def approved(self,steps='Check booking\nLeave packet'):
+        self.post('/draft',{'title':'Arrival <b>','steps':steps}); self.post('/approve/1')
+    def test_every_route_needs_the_right_role(self):
+        self.approved()
+        self.post('/draft',{'title':'Secret draft','steps':'One'})
+        staff,editor,anonymous=self.member('staff'),self.member('editor'),app.app.test_client()
+        for rule in app.app.url_map.iter_rules():
+            if rule.endpoint in app.PUBLIC: continue
+            url=re.sub(r'<int:\w+>','1',rule.rule).replace('<kind>','pdf').replace('<slug>','staff-guide')
+            for method in rule.methods&{'GET','POST'}:
+                self.assertIn(anonymous.open(url,method=method).status_code,(302,403),url)
+                need=app.ACCESS.get(rule.endpoint,2)
+                for client,level in ((staff,0),(editor,1)):
+                    if level<need: self.assertEqual(client.open(url,method=method,data={'csrf':'test-token'}).status_code,403,(url,method,level))
+        self.assertNotIn(b'Secret draft',staff.get('/').data)
+        self.assertEqual(staff.get('/procedures/2').status_code,404)
+        self.assertEqual(staff.get('/procedures/1?revision=2').status_code,200)
+        self.assertEqual(staff.get('/export/2/svg?inline=1').status_code,404)
+        self.assertEqual(staff.get('/help/deployment').status_code,404)
+        self.assertEqual(editor.get('/procedures/2').status_code,200)
+        self.assertEqual(editor.get('/').status_code,200)
+    def test_people(self):
+        token=self.setup_owner(); self.login(self.client,token); self.client.get('/admin/people')
+        with self.client.session_transaction() as s: token=s['csrf']
+        send=lambda **d: self.client.post('/admin/people',data={'csrf':token,**d})
+        page=send(action='add',name='Sam',username='Sam@Example.com',role='staff').data.decode()
+        password=re.search(r'class="secret">([^<]+)<',page)[1]
+        self.assertEqual(send(action='add',name='Sam',username='sam@example.com',role='staff').status_code,400)
+        sam=app.app.test_client(); sam.get('/login')
+        with sam.session_transaction() as s: st=s['csrf']
+        sign=lambda p: sam.post('/login',data={'csrf':st,'username':'sam@example.com','password':p}).status_code
+        self.assertEqual(sign(password),302)
+        self.assertEqual(sam.get('/training').headers['Location'],'/account')
+        sam.get('/account')
+        with sam.session_transaction() as s: st=s['csrf']
+        change=lambda new: sam.post('/account',data={'csrf':st,'name':'Sam','username':'sam@example.com','current_password':password,'new_password':new}).status_code
+        self.assertEqual(change(password),400); self.assertEqual(change(''),400)
+        self.assertEqual(change('my-own-password-1'),302)
+        sam.get('/login')
+        with sam.session_transaction() as s: st=s['csrf']
+        self.assertEqual(sign('my-own-password-1'),302); self.assertEqual(sam.get('/training').status_code,200)
+        with closing(app.db()) as c: ids=dict(c.execute('SELECT name,id FROM users').fetchall())
+        self.assertEqual(send(action='deactivate',user=ids['owner']).status_code,400)
+        self.assertEqual(send(action='deactivate',user=ids['Sam']).status_code,302)
+        self.assertEqual(sam.get('/training').status_code,302)
+        self.assertEqual(send(action='role',user='9999',role='staff').status_code,404)
+    def test_owner_migration(self):
+        self.no_users()
+        with closing(app.db()) as c, c: c.execute("INSERT INTO owner VALUES (1,'Old@Example.com','hash')")
+        database._pg_ready.clear()
+        with closing(app.db()) as c: self.assertEqual(tuple(c.execute('SELECT username,role,active FROM users').fetchone()),('old@example.com','admin',1))
+        self.assertEqual(app.app.test_client().get('/setup').headers['Location'],'/login')
+    def test_training_signoff(self):
+        self.approved()
+        staff=self.member('staff','=cmd')
+        self.assertIn(b'To do',staff.get('/').data)
+        self.assertEqual(staff.post('/training/1/complete',data={'csrf':'test-token'}).status_code,302)
+        self.assertIn(b'1 of 1 signed off',staff.get('/training').data)
+        self.post('/revisions/1/edit',{'title':'Arrival','step':['A','B']})
+        self.assertIn(b'1 of 1 signed off',staff.get('/training').data)
+        self.post('/approve/2')
+        self.assertIn(b'Please read it again',staff.get('/training').data)
+        self.assertEqual(staff.post('/training/1/complete',data={'csrf':'test-token'}).status_code,409)
+        self.assertIn(b'Updated',self.client.get('/training/records').data)
+        body=self.client.get('/training/records.csv').data.decode()
+        self.assertIn("'=cmd",body); self.assertIn('Needs review of new revision',body)
+        self.post('/procedures/1/archive')
+        self.assertEqual(staff.get('/procedures/1').status_code,404)
+        self.post('/procedures/1/archive',{'restore':'1'})
+        self.assertEqual(staff.get('/procedures/1').status_code,200)
+    def test_flexible_editing(self):
+        self.post('/transcripts',{'name':'Walk','transcript':self.srt()})
+        self.assertEqual(self.client.get('/recordings/1').status_code,404)
+        self.post('/recordings/1/draft',{'title':'Arrival','cue':['0','1'],'step_0':'Check','step_1':'Leave'})
+        rules={'exceptions_present':'1','exception_step':'1','exception_condition':'No packet','exception_action':'Make one'}
+        self.assertEqual(self.post('/revisions/1/edit',{'title':'Arrival','step_key':['1','n1','0'],'step':['Leave','New','Check'],**rules}).status_code,302)
+        with closing(app.db()) as c: snap=app.load_snapshot(c,2,False)
+        self.assertEqual(snap['steps'],['Leave','New','Check']); self.assertEqual(snap['exceptions'],[[0,'No packet','Make one']])
+        self.assertEqual([x and x[2] for x in snap['sources']],['Leave packet',None,'Check booking'])
+        self.post('/approve/2')
+        for kind in ('checklist','pdf','svg','diagram','package'): self.assertEqual(self.client.get(f'/export/2/{kind}').status_code,200,kind)
+        self.assertEqual(self.post('/revisions/2/edit',{'title':'A','step_key':['1'],'step':['x'],**rules,'exception_step':'0'}).status_code,400)
+        self.assertEqual(self.post('/revisions/2/edit',{'title':'A','step_key':['1','1'],'step':['x','y']}).status_code,400)
+    def test_transcript_formats(self):
+        from drafting import cues_from_transcript as cues
+        self.assertEqual(cues('WEBVTT\n\nintro\n00:01.000 --> 00:02.500 align:start\n<v Sam>Open the gate</v>'),[('00:00:01,000','00:00:02,500','Open the gate')])
+        self.assertEqual([c[2] for c in cues('Open the gate. Check the log.')],['Open the gate.','Check the log.'])
+        self.assertEqual(cues('Open\n\nClose')[1],('Line 2','Line 2','Close'))
+        self.assertEqual(self.post('/transcripts',{'name':'x','transcript':' '}).status_code,400)
+    def test_outputs(self):
+        self.approved('Check <booking> & "gate"\n'+'Long '*90)
+        with closing(app.db()) as c: snap=app.load_snapshot(c,1)
+        snap['exceptions']=[[0,'x < y & z','Call "Ana"']]
+        ElementTree.fromstring(renderers.svg(snap))
+        self.assertTrue(renderers.pdf(snap).startswith(b'%PDF'))
+        self.assertEqual(renderers.package(snap,b'v'),renderers.package(snap,b'v'))
+        z=zipfile.ZipFile(io.BytesIO(renderers.package(snap,b'v')))
+        manifest=json.loads(z.read('manifest.json'))
+        for name,digest in manifest['files'].items(): self.assertEqual(hashlib.sha256(z.read(name)).hexdigest(),digest)
+        page=z.read('index.html').decode()
+        self.assertNotIn('<booking>',page); self.assertNotIn('Mad Mallard',page); self.assertNotIn('http',page)
+        self.assertIsNone(renderers.logo_image({'logo':b'\x89PNG\r\n\x1a\nbroken'}))
+        renderers.pdf({**snap,'logo':b'broken'})
+    def test_video_queue(self):
+        self.approved()
+        self.assertEqual(self.client.get('/export/1/video').status_code,404)
+        self.assertEqual(self.post('/export/1/video').status_code,302)
+        self.assertTrue(worker.run_video(lambda snap: (_ for _ in ()).throw(OSError('x'))))
+        self.assertIn(b'Video rendering failed',self.client.get('/procedures/1').data)
+        self.post('/export/1/video')
+        self.assertTrue(worker.run_video(lambda snap: b'mp4:'+snap['title'].encode())); self.assertFalse(worker.run_video())
+        self.assertEqual(self.client.get('/export/1/video').data,b'mp4:Arrival <b>')
+        self.assertEqual(self.client.get('/export/1/video?inline=1',headers={'Range':'bytes=0-2'}).status_code,206)  # Safari needs ranges
+        self.assertIn(b'Not running',self.client.get('/admin').data); worker.heartbeat(); self.assertNotIn(b'Not running',self.client.get('/admin').data)
+    @unittest.skipUnless(shutil.which('ffmpeg'),'FFmpeg not installed')
+    def test_video_render(self):
+        import video
+        self.approved()
+        with closing(app.db()) as c: snap=app.load_snapshot(c,1)
+        self.assertIn(b'ftyp',video.render({**snap,'exceptions':[[0,'late','Call']]})[:12])
+    def test_backup_restore(self):
+        self.approved()
+        self.post('/recordings',{'recording':(io.BytesIO(b'audio'),'a.wav')})
+        self.post('/training/1/complete')
+        with closing(app.db()) as c, c: c.execute("INSERT INTO ai_keys VALUES ('openai','sk-private')")
+        with self.post('/admin/backup',{'media':'1'}) as response: data=response.data
+        self.assertNotIn(b'sk-private',zipfile.ZipFile(io.BytesIO(data)).read('backup.json'))
+        send=lambda blob,word='REPLACE': self.client.post('/admin/restore',data={'csrf':'test-token','confirm':word,'backup':(io.BytesIO(blob),'b.zip')})
+        self.post('/draft',{'title':'Later','steps':'x'})
+        self.assertEqual(send(data,'no').status_code,400); self.assertEqual(send(b'junk').status_code,400)
+        broken=io.BytesIO()
+        with zipfile.ZipFile(io.BytesIO(data)) as z, zipfile.ZipFile(broken,'w') as out:
+            body=json.loads(z.read('backup.json')); body['tables']['revisions']['rows'][0][1]=None; out.writestr('backup.json',json.dumps(body))
+        self.assertEqual(send(broken.getvalue()).status_code,400)
+        self.assertIn(b'Later',self.client.get('/').data)
+        self.assertEqual(send(data).status_code,302)
+        self.assertEqual(self.client.get('/').headers['Location'],'/login')
+        with closing(app.db()) as c, c:
+            self.assertEqual(c.execute('SELECT COUNT(*) FROM revisions').fetchone()[0],1)
+            self.assertEqual(bytes(c.execute('SELECT media FROM recordings').fetchone()[0]),b'audio')
+            self.assertEqual(c.execute('SELECT COUNT(*) FROM completions').fetchone()[0],1)
+            self.assertEqual(app.insert_revision(c,'Next',['x']),2)
+    def test_help(self):
+        from help_center import TOPICS, HELP_FOR
+        slugs={t[0] for t in TOPICS}
+        self.assertLessEqual(set(HELP_FOR.values()),slugs)
+        self.assertEqual({p.stem for p in Path('docs').glob('*.md')},slugs)
+        pages={s:self.client.get('/help/'+s).data.decode() for s in slugs}
+        for slug,page in pages.items():
+            self.assertNotIn('.md"',page)
+            for target,anchor in re.findall(r'href="/help/([a-z-]+)(?:#([^"]+))?"',page):
+                self.assertIn(target,slugs)
+                if anchor: self.assertIn(f'id="{anchor}"',pages[target],(slug,anchor))
+        for endpoint,slug in HELP_FOR.items():
+            self.assertLessEqual(next(t[2] for t in TOPICS if t[0]==slug),app.ACCESS.get(endpoint,2),endpoint)
+        self.assertEqual(self.client.get('/help').status_code,200)
+    def test_samples_and_secret(self):
+        self.assertEqual(self.post('/samples').status_code,302); self.assertEqual(self.post('/samples').status_code,409)
+        self.assertIn(b'Late arrival',self.client.get('/').data)
+        app.app.secret_key=None
+        app.app.test_client().get('/login'); first=app.app.secret_key
+        app.app.secret_key=None
+        app.app.test_client().get('/login'); self.assertEqual(app.app.secret_key,first); self.assertGreater(len(first),40)
 if __name__=='__main__': unittest.main()

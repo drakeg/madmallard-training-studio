@@ -1,4 +1,16 @@
 # Releases
-Unreleased: foundation prototype. No production release yet. Use semantic versioning after verified integration.
-- Unreleased: Postgres (Neon) storage when `DATABASE_URL` or `POSTGRES_URL` is set; SQLite remains the default.
-- Unreleased: login throttling (5 failures per IP, 20 per account, 15-minute lockout), "Sign out everywhere" and session revocation on account changes, customer logo and favicon uploads, recording deletion.
+No production release yet. Use semantic versioning from v1.0.0 (see Sprint 9 in SPRINTS.md).
+
+## Unreleased
+- Staff, editor and admin accounts with temporary passwords. The existing owner becomes the first admin and signs in again once.
+- My training, sign-off, training records and CSV export.
+- PDF checklist, SVG diagram, captioned video and offline package.
+- Add, remove and reorder steps; archive procedures.
+- Paste SRT, WebVTT or plain-text transcripts.
+- Backup and restore between SQLite and Postgres.
+- In-app help from `docs/`, setup guide, sample procedures and readable error pages.
+- `TRAINING_SECRET` is optional.
+- Fixed: the Docker image left out `database.py`, so the container could not start.
+- AI drafting with Ollama, LM Studio, ChatGPT, Claude and Gemini.
+- Postgres (Neon) storage when `DATABASE_URL` or `POSTGRES_URL` is set; SQLite remains the default.
+- Login throttling, "Sign out everywhere", customer logo and favicon, recording deletion.

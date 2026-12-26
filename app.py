@@ -1,11 +1,16 @@
-import os, json, html, secrets, hmac, io, re, time
-from pathlib import PurePath
-from drafting import cues_from_srt
-from ai_drafting import suggest, list_models, scan_local, PROVIDERS
+import csv, hmac, io, json, os, re, secrets, time
 from contextlib import closing
+from pathlib import PurePath
 import database
+import backup
+import renderers
+from drafting import cues_from_transcript
+from ai_drafting import suggest, list_models, scan_local, PROVIDERS
+from help_center import TOPICS, HELP_FOR, topic_html
+from werkzeug.exceptions import HTTPException
 from werkzeug.security import generate_password_hash, check_password_hash
-from flask import Flask, request, redirect, abort, render_template, Response, session, send_file
+from flask import Flask, request, redirect, abort, render_template, Response, session, send_file, g
+from flask.sessions import SecureCookieSessionInterface
 app = Flask(__name__)
 app.config['MAX_CONTENT_LENGTH'] = 1024 * 1024
 def database_path():
@@ -13,46 +18,82 @@ def database_path():
         return '/tmp/training.sqlite3'
     return os.getenv('TRAINING_DB') or 'training.sqlite3'
 DB = database_path()
-app.secret_key = os.getenv('TRAINING_SECRET') or secrets.token_hex(32)
+app.secret_key = os.getenv('TRAINING_SECRET') or None
 app.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE='Lax', SESSION_COOKIE_SECURE=os.getenv('VERCEL') == '1')
 def db():
     return database.connect(DB)
+
+class StoredSecretSessions(SecureCookieSessionInterface):
+    """Without TRAINING_SECRET, create a signing key once and keep it in the database, so sign-ins survive restarts."""
+    def get_signing_serializer(self, app):
+        if not app.secret_key:
+            with closing(db()) as c, c:
+                c.execute('INSERT INTO app_secret VALUES (1,?) ON CONFLICT DO NOTHING', (secrets.token_hex(32),))
+                app.secret_key = c.execute('SELECT value FROM app_secret WHERE id=1').fetchone()[0]
+        return super().get_signing_serializer(app)
+app.session_interface = StoredSecretSessions()
 
 def csrf():
     if 'csrf' not in session:
         session['csrf'] = secrets.token_urlsafe(32)
     return session['csrf']
 
+# --- people and permissions ---------------------------------------------------------------------------
+ROLES = {'staff': (0, 'Staff', 'Reads approved procedures and signs them off.'),
+         'editor': (1, 'Editor', 'Also records, writes and corrects procedures, and sees training records.'),
+         'admin': (2, 'Admin', 'Also approves procedures and manages people, branding, AI and backups.')}
+PUBLIC = {'health', 'login', 'setup', 'static', 'brand_asset'}
+ACCESS = {**dict.fromkeys(('index', 'training', 'procedure', 'complete', 'export', 'help_index', 'help_topic', 'account', 'logout'), 0),
+          **dict.fromkeys(('draft', 'samples', 'edit_revision', 'recordings', 'recording_download', 'recording_delete', 'recording_transcript',
+                           'paste_transcript', 'source_draft', 'training_records', 'training_csv', 'request_video'), 1)}
+# Every endpoint missing from PUBLIC and ACCESS is admin-only, so a new route is private by default.
+
 @app.context_processor
-def security_context():
+def page_context():
     with closing(db()) as c:
         brand = current_brand(c)
         assets = {k for (k,) in c.execute('SELECT kind FROM brand_assets WHERE brand=?',(brand[0],))}
-    return {'csrf': csrf, 'brand': brand, 'brand_assets': assets}
+    user = g.get('user')
+    return {'csrf': csrf, 'brand': brand, 'brand_assets': assets, 'user': user, 'level': ROLES[user['role']][0] if user else -1,
+            'roles': ROLES, 'hosted': os.getenv('VERCEL') == '1', 'help_slug': HELP_FOR.get(request.endpoint), 'cue_label': renderers.cue_label}
 
 @app.before_request
 def protect():
-    if request.endpoint in ('recordings', 'recording_download', 'recording_delete', 'branding', 'recording_transcript', 'source_draft', 'ai_settings', 'admin', 'admin_account', 'admin_revoke_sessions') and not session.get('owner'):
-        return redirect('/login')
-    if request.endpoint == 'recordings' and request.method == 'POST':
-        request.max_content_length = 51 * 1024 * 1024
-    if request.method == 'POST' and (not session.get('csrf') or not hmac.compare_digest(session['csrf'].encode(), request.form.get('csrf', '').encode())):
-        abort(403)
-    if request.endpoint in ('health', 'login', 'setup', 'static', 'brand_asset'):
+    g.user = None
+    if request.endpoint in (None, 'static', 'health', 'brand_asset'):
         return
-    if not session.get('owner'):
-        return redirect('/login')
-    with closing(db()) as c:
-        if session.get('sv') != session_version(c):
+    if session.get('uid'):
+        with closing(db()) as c:
+            row = c.execute('SELECT id,username,name,role,version,must_change FROM users WHERE id=? AND active=1', (session['uid'],)).fetchone()
+        if row and row[4] == session.get('sv'):
+            g.user = dict(zip(('id', 'username', 'name', 'role', 'version', 'must_change'), row))
+        else:
             session.clear()
-            return redirect('/login')
+    allowed = bool(g.user) and ROLES[g.user['role']][0] >= ACCESS.get(request.endpoint, 2)
+    if allowed and request.endpoint == 'recordings' and request.method == 'POST':
+        request.max_content_length = 51 * 1024 * 1024
+    if allowed and request.endpoint == 'restore' and request.method == 'POST':
+        request.max_content_length = backup.MAX_UNPACKED
+    if request.method == 'POST' and (not session.get('csrf') or not hmac.compare_digest(session['csrf'].encode(), request.form.get('csrf', '').encode())):
+        abort(403, 'Your session expired or this page was open too long. Go back, reload the page and try again.')
+    if request.endpoint in PUBLIC:
+        return
+    if not g.user:
+        return redirect('/login')
+    if g.user['must_change'] and request.endpoint not in ('account', 'logout'):
+        return redirect('/account')
+    if not allowed:
+        abort(403, f'Your account ({ROLES[g.user["role"]][1]}) does not have access to this page. Ask an admin if you need it.')
 
-def session_version(c):
-    row = c.execute('SELECT version FROM owner_sessions WHERE id=1').fetchone()
-    return row[0] if row else 1
-
-def revoke_sessions(c):
-    c.execute('INSERT INTO owner_sessions VALUES (1,2) ON CONFLICT(id) DO UPDATE SET version=owner_sessions.version+1')
+ERROR_TITLES = {400: 'Something in that form needs fixing', 403: 'You can\'t open this', 404: 'Not found', 409: 'Someone got there first',
+                413: 'That file is too large', 415: 'That file type isn\'t supported', 422: 'That can\'t be used yet'}
+@app.errorhandler(HTTPException)
+def friendly_error(exc):
+    code = exc.code or 500
+    if code < 400: return exc
+    own = exc.description != type(exc).description  # only show messages written for people
+    default = 'The page or item does not exist, was deleted, or is not approved yet.' if code == 404 else 'Go back and check what you entered.' if code == 400 else 'Go back and try again.'
+    return render_template('error.html', heading=ERROR_TITLES.get(code, 'Something went wrong'), message=exc.description if own else default), code
 
 LOCKOUT_SECONDS = 15 * 60
 
@@ -61,145 +102,350 @@ def client_ip():
         return request.headers.get('x-real-ip') or request.remote_addr or 'unknown'
     return request.remote_addr or 'unknown'
 
-def login_keys():
-    return [('ip:' + client_ip(), 5), ('account', 20)]
+def login_keys(username):
+    return [('ip:' + client_ip(), 5), ('account:' + username[:80], 20)]
 
-def login_locked(c, now):
-    for key, limit in login_keys():
+def login_locked(c, now, keys):
+    for key, limit in keys:
         row = c.execute('SELECT failures,locked_until FROM login_attempts WHERE key=?', (key,)).fetchone()
         if row and row[0] >= limit and row[1] > now: return True
     return False
 
-def record_failure(c, now):
+def record_failure(c, now, keys):
     """Count failures in a rolling 15-minute window; reaching the limit locks the key for the rest of it."""
-    for key, limit in login_keys():
-        row = c.execute('SELECT failures,locked_until FROM login_attempts WHERE key=?', (key,)).fetchone()
-        failures = row[0] + 1 if row and row[1] > now else 1
-        c.execute('INSERT INTO login_attempts VALUES (?,?,?) ON CONFLICT(key) DO UPDATE SET failures=excluded.failures,locked_until=excluded.locked_until', (key, failures, now + LOCKOUT_SECONDS))
+    c.execute('DELETE FROM login_attempts WHERE locked_until<=?', (now,))
+    for key, _ in keys:
+        c.execute('INSERT INTO login_attempts VALUES (?,1,?) ON CONFLICT(key) DO UPDATE SET failures=login_attempts.failures+1,locked_until=excluded.locked_until', (key, now + LOCKOUT_SECONDS))
+
+def valid_email(value):
+    return 3 <= len(value) <= 80 and '@' in value and value.isprintable()
 
 @app.route('/setup', methods=['GET','POST'])
 def setup():
-    with closing(db()) as c, c:
-        if c.execute('SELECT 1 FROM owner').fetchone(): return redirect('/login')
+    with closing(db()) as c:
+        if c.execute('SELECT 1 FROM users').fetchone(): return redirect('/login')
     if request.method == 'POST':
         username = request.form.get('username','').strip().lower()
         password = request.form.get('password','')
-        if not 3 <= len(username) <= 80 or '@' not in username or not 12 <= len(password) <= 256: abort(400)
-        try:
-            with closing(db()) as c, c:
-                c.execute('INSERT INTO owner VALUES (1,?,?)',(username,generate_password_hash(password)))
-        except database.IntegrityError:
-            return redirect('/login')
+        if not valid_email(username): abort(400, 'Enter a valid email address.')
+        if not 12 <= len(password) <= 256: abort(400, 'Use a password of 12 to 256 characters.')
+        with closing(db()) as c, c:
+            database.begin_write(c)
+            if not c.execute('SELECT 1 FROM users').fetchone():
+                c.execute("INSERT INTO users(username,name,password_hash,role) VALUES (?,?,?,'admin')", (username, username.split('@')[0] or username, generate_password_hash(password)))
         return redirect('/login')
-    return render_template("auth.html", heading='Create owner account', message='No admin exists yet. Enter your email and a password of at least 12 characters to create the admin account.', setup=True)
+    return render_template("auth.html", heading='Create your admin account', message='Nobody has set up this site yet. The account you create here controls everything: people, branding, approvals and backups. Use a password of at least 12 characters.', setup=True)
+
+UNUSED_HASH = generate_password_hash(secrets.token_hex(16))  # keeps timing similar for unknown emails
 
 @app.route('/login', methods=['GET','POST'])
 def login():
-    with closing(db()) as c, c:
-        owner = c.execute('SELECT username,password_hash FROM owner WHERE id=1').fetchone()
-    if not owner: return redirect('/setup')
+    with closing(db()) as c:
+        if not c.execute('SELECT 1 FROM users').fetchone(): return redirect('/setup')
+    if g.user and request.method == 'GET': return redirect('/')
     if request.method == 'POST':
         now = int(time.time())
+        username = request.form.get('username','').strip().lower()
+        keys = login_keys(username)
         with closing(db()) as c, c:
             database.begin_write(c)
-            locked = login_locked(c, now)
-            ok = not locked and request.form.get('username','').strip().lower() == owner[0].lower() and check_password_hash(owner[1],request.form.get('password',''))
+            locked = login_locked(c, now, keys)
+            row = c.execute('SELECT id,password_hash,version FROM users WHERE username=? AND active=1', (username,)).fetchone()
+            ok = not locked and check_password_hash(row[1] if row else UNUSED_HASH, request.form.get('password','')) and bool(row)
             if ok:
-                for key, _ in login_keys(): c.execute('DELETE FROM login_attempts WHERE key=?',(key,))
-                version = session_version(c)
+                for key, _ in keys: c.execute('DELETE FROM login_attempts WHERE key=?',(key,))
             elif not locked:
-                record_failure(c, now)
+                record_failure(c, now, keys)
         if locked:
-            return render_template("auth.html",heading='Owner login',message='Too many failed sign-ins. Try again in 15 minutes.',setup=False),429
+            return render_template("auth.html",heading='Sign in',message='Too many failed sign-ins. Try again in 15 minutes.',setup=False),429
         if ok:
             session.clear()
-            session['owner'] = True
-            session['sv'] = version
+            session['uid'], session['sv'] = row[0], row[2]
             return redirect('/')
-        return render_template("auth.html",heading='Owner login',message='Invalid credentials.',setup=False),401
-    return render_template("auth.html",heading='Owner login',message='',setup=False)
+        return render_template("auth.html",heading='Sign in',message='That email and password don\'t match an active account.',setup=False),401
+    return render_template("auth.html",heading='Sign in',message='',setup=False)
 
 @app.post('/logout')
 def logout():
     session.clear()
     return redirect('/login')
 
+@app.route('/account', methods=['GET','POST'])
+def account():
+    error = None
+    if request.method == 'POST':
+        username = request.form.get('username','').strip().lower()
+        name = request.form.get('name','').strip()
+        password = request.form.get('new_password','')
+        with closing(db()) as c, c:
+            database.begin_write(c)
+            stored = c.execute('SELECT password_hash FROM users WHERE id=?', (g.user['id'],)).fetchone()[0]
+            if not check_password_hash(stored, request.form.get('current_password','')): error = 'Current password is incorrect.'
+            elif not valid_email(username) or not 1 <= len(name) <= 80 or not name.isprintable(): error = 'Enter your name and a valid email address.'
+            elif password and not 12 <= len(password) <= 256: error = 'Use a new password of 12 to 256 characters.'
+            elif g.user['must_change'] and (not password or check_password_hash(stored, password)): error = 'Choose your own new password to replace the temporary one.'
+            elif c.execute('SELECT 1 FROM users WHERE username=? AND id<>?', (username, g.user['id'])).fetchone(): error = 'Another account already uses that email.'
+            else:
+                c.execute('UPDATE users SET username=?,name=?,password_hash=?,must_change=0,version=version+1 WHERE id=?', (username, name, generate_password_hash(password) if password else stored, g.user['id']))
+        if not error:
+            session.clear()
+            return redirect('/login')
+    return render_template('account.html', error=error), 400 if error else 200
+
+@app.post('/account/sessions/revoke')
+def revoke_sessions():
+    with closing(db()) as c, c:
+        c.execute('UPDATE users SET version=version+1 WHERE id=?', (g.user['id'],))
+    session.clear()
+    return redirect('/login')
+ACCESS['revoke_sessions'] = 0
+
+@app.route('/admin/people', methods=['GET','POST'])
+def people():
+    error = temporary = None
+    if request.method == 'POST':
+        action, role = request.form.get('action'), request.form.get('role','staff')
+        if role not in ROLES or action not in ('add', 'role', 'reset', 'deactivate', 'activate'): abort(400)
+        password = secrets.token_urlsafe(12)
+        with closing(db()) as c, c:
+            database.begin_write(c)
+            if action == 'add':
+                username, name = request.form.get('username','').strip().lower(), request.form.get('name','').strip()
+                if not valid_email(username) or not 1 <= len(name) <= 80 or not name.isprintable(): error = 'Enter a name and a valid email address.'
+                elif c.execute('SELECT 1 FROM users WHERE username=?', (username,)).fetchone(): error = 'An account with that email already exists.'
+                else:
+                    c.execute('INSERT INTO users(username,name,password_hash,role,must_change) VALUES (?,?,?,?,1)', (username, name, generate_password_hash(password), role))
+                    temporary = (username, password)
+            else:
+                target = request.form.get('user','')
+                row = c.execute('SELECT id,username FROM users WHERE id=?', (int(target),)).fetchone() if target.isascii() and target.isdigit() and len(target) < 10 else None
+                if not row: abort(404)
+                if row[0] == g.user['id']: error = 'You can\'t change your own access here. Use My account, or ask another admin.'
+                elif action == 'role': c.execute('UPDATE users SET role=?,version=version+1 WHERE id=?', (role, row[0]))
+                elif action == 'reset':
+                    c.execute('UPDATE users SET password_hash=?,must_change=1,version=version+1 WHERE id=?', (generate_password_hash(password), row[0]))
+                    c.execute('DELETE FROM login_attempts WHERE key=?', ('account:' + row[1],))
+                    temporary = (row[1], password)
+                else: c.execute('UPDATE users SET active=?,version=version+1 WHERE id=?', (int(action == 'activate'), row[0]))
+        if not error and not temporary: return redirect('/admin/people')
+    with closing(db()) as c:
+        rows = c.execute('SELECT id,name,username,role,active,must_change FROM users ORDER BY active DESC,lower(name)').fetchall()
+    response = app.make_response(render_template('people.html', rows=rows, error=error, temporary=temporary))
+    response.headers['Cache-Control'] = 'no-store'
+    return response, 400 if error else 200
+
+# --- procedures ---------------------------------------------------------------------------------------
+CURRENT = """SELECT h.procedure_id,MAX(r.id) FROM revisions r JOIN revision_history h ON h.revision=r.id
+  WHERE r.approved=1 AND h.procedure_id NOT IN (SELECT procedure_id FROM archived_procedures) GROUP BY h.procedure_id"""
+
+def current_revisions(c):
+    """{procedure: current approved revision} for everything staff should follow."""
+    return dict(c.execute(CURRENT).fetchall())
+
+def load_snapshot(c, revision, approved_only=True):
+    row = c.execute('SELECT title,steps,approved FROM revisions WHERE id=?', (revision,)).fetchone()
+    if not row or (approved_only and not row[2]): return None
+    source = c.execute('SELECT recording,cues FROM revision_sources WHERE revision=?', (revision,)).fetchone()
+    if row[2]:
+        brand = c.execute('SELECT id,organization,portal,primary_color FROM brands WHERE id=COALESCE((SELECT brand FROM approval_brands WHERE revision=?),1)', (revision,)).fetchone()
+    else: brand = current_brand(c)
+    logo = c.execute("SELECT data FROM brand_assets WHERE brand=? AND kind='logo'", (brand[0],)).fetchone()
+    approval = c.execute('SELECT a.approved_at,u.name FROM approvals a JOIN users u ON u.id=a.user_id WHERE a.revision=?', (revision,)).fetchone()
+    return {'revision': revision, 'title': row[0], 'steps': json.loads(row[1]), 'approved': bool(row[2]), 'exceptions': load_exceptions(c, revision),
+            'recording': source[0] if source else None, 'sources': json.loads(source[1]) if source else None, 'brand': tuple(brand),
+            'logo': bytes(logo[0]) if logo else None, 'approved_at': approval[0] if approval else None, 'approved_by': approval[1] if approval else None}
+
+def register(c):
+    """Procedures newest first, each with its revisions newest first."""
+    archived = {p for (p,) in c.execute('SELECT procedure_id FROM archived_procedures')}
+    brand, brands = current_brand(c)[0], dict(c.execute('SELECT revision,brand FROM approval_brands').fetchall())
+    grouped = {}
+    for i, title, steps, approved, p in c.execute('SELECT r.id,r.title,r.steps,r.approved,h.procedure_id FROM revisions r JOIN revision_history h ON h.revision=r.id ORDER BY h.procedure_id DESC,r.id DESC'):
+        grouped.setdefault(p, []).append({'id': i, 'title': title, 'steps': json.loads(steps), 'approved': bool(approved)})
+    result = []
+    for p, revisions in grouped.items():
+        current = next((r['id'] for r in revisions if r['approved']), None)
+        for r in revisions:
+            r['state'] = 'Current approved' if r['id'] == current else 'Historical approved' if r['approved'] else 'Pending approval' if r is revisions[0] else 'Superseded draft'
+        result.append({'id': p, 'latest': revisions[0], 'current': current, 'revisions': revisions, 'archived': p in archived, 'stale_brand': bool(current) and brands.get(current, 1) != brand})
+    return result
+
 @app.get('/')
 def index():
-    with closing(db()) as c, c:
-        rows = [(i,t,json.loads(s),a,p,l,k) for i,t,s,a,p,l,k in c.execute("""SELECT r.id,r.title,r.steps,r.approved,h.procedure_id,
-          (SELECT MAX(revision) FROM revision_history WHERE procedure_id=h.procedure_id),
-          (SELECT MAX(x.id) FROM revisions x JOIN revision_history y ON y.revision=x.id WHERE y.procedure_id=h.procedure_id AND x.approved=1)
-          FROM revisions r JOIN revision_history h ON h.revision=r.id ORDER BY h.procedure_id DESC,r.id DESC""")]
-    return render_template("dashboard.html", rows=rows)
+    if ROLES[g.user['role']][0] == 0: return training()
+    with closing(db()) as c:
+        rows = register(c)
+        steps = [('Set your campground name, color and logo', '/branding', current_brand(c)[0] > 1),
+                 ('Write your first procedure', '#new-procedure', bool(rows)),
+                 ('Approve it so staff can see it', '/help/writing-procedures', any(r['current'] for r in rows)),
+                 ('Add the people you are training', '/admin/people', c.execute('SELECT COUNT(*) FROM users').fetchone()[0] > 1)] if g.user['role'] == 'admin' else []
+    return render_template("dashboard.html", rows=rows, guide=steps if any(not done for *_, done in steps) else [])
+
+def insert_revision(c, title, steps, rules=(), procedure=None, parent=None, source=None):
+    revision = c.execute('INSERT INTO revisions(title,steps) VALUES (?,?) RETURNING id', (title, json.dumps(steps))).fetchone()[0]
+    c.execute('INSERT INTO revision_history VALUES (?,?,?)', (revision, procedure or revision, parent))
+    if rules: c.execute('INSERT INTO revision_exceptions VALUES (?,?)', (revision, json.dumps(rules)))
+    if source: c.execute('INSERT INTO revision_sources VALUES (?,?,?)', (revision, *source))
+    return revision
+
 @app.post('/draft')
 def draft():
     title = request.form.get('title','').strip()
     steps = [s.strip() for s in request.form.get('steps','').splitlines() if s.strip()]
-    if not title or len(title)>120 or not 1<=len(steps)<=15 or any(len(s)>500 for s in steps): abort(400)
-    with closing(db()) as c, c:
-        revision=c.execute('INSERT INTO revisions(title,steps) VALUES (?,?) RETURNING id',(title,json.dumps(steps))).fetchone()[0]
-        c.execute('INSERT INTO revision_history(revision,procedure_id) VALUES (?,?)',(revision,revision))
+    if not 1 <= len(title) <= 120: abort(400, 'Give the procedure a title of up to 120 characters.')
+    if not 1 <= len(steps) <= MAX_STEPS: abort(400, f'Write between 1 and {MAX_STEPS} steps, one per line. Split longer routines into separate procedures.')
+    if any(len(s) > 500 for s in steps): abort(400, 'Keep each step to 500 characters or fewer.')
+    with closing(db()) as c, c: insert_revision(c, title, steps)
     return redirect('/')
+
+MAX_STEPS = 15
+SAMPLES = [('Sample: Late arrival check-in', ['Open the arrivals list and find every booking not checked in by closing time.', 'Confirm the assigned site is empty and the power pedestal works.', 'Put the site map, gate code and Wi-Fi card in an envelope marked with the guest name.', 'Place the envelope in the after-hours box and lock it.', 'Text the guest the site number and where to find the envelope.', 'Write the handoff in the night log.'],
+            [[1, 'the assigned site is occupied or the power is out', 'Assign another site of the same type and update the booking, then start this procedure again.'], [4, 'the booking has no phone number', 'Call the on-duty manager for instructions.']]),
+           ('Sample: Site turnover after checkout', ['Confirm in the booking system that the guest has checked out.', 'Walk the site and remove all trash.', 'Empty the fire ring once the ashes are cold.', 'Rinse the sewer connection and close the cap.', 'Test the water spigot and each power outlet.', 'Mark the site as ready.'],
+            [[2, 'the ashes are still warm', 'Pour water over them, mark the site as not ready and come back in an hour.']]),
+           ('Sample: Opening the office', ['Unlock the front door and turn on the lights.', 'Read the night log.', 'Check the after-hours box for envelopes and payments.', 'Print today\'s arrivals and departures.', 'Turn the sign to Open.'], [])]
+
+@app.post('/samples')
+def samples():
+    with closing(db()) as c, c:
+        database.begin_write(c)
+        if c.execute('SELECT 1 FROM revisions').fetchone(): abort(409, 'Samples can only be added while the register is empty.')
+        for title, steps, rules in SAMPLES: insert_revision(c, title, steps, rules)
+    return redirect('/')
+
 @app.post('/approve/<int:i>')
 def approve(i):
     with closing(db()) as c, c:
         database.begin_write(c)
         row=c.execute('SELECT r.approved,h.procedure_id FROM revisions r JOIN revision_history h ON h.revision=r.id WHERE r.id=?',(i,)).fetchone()
         if not row: abort(404)
-        if row[0]: return redirect('/')
+        if row[0]: return redirect(f'/procedures/{row[1]}')
         latest=c.execute('SELECT MAX(revision) FROM revision_history WHERE procedure_id=?',(row[1],)).fetchone()[0]
         if i!=latest: abort(409,'A newer draft exists. Approve the latest revision instead.')
         c.execute('UPDATE revisions SET approved=1 WHERE id=?',(i,))
         c.execute('INSERT INTO approval_brands VALUES (?,?) ON CONFLICT DO NOTHING',(i,current_brand(c)[0]))
+        c.execute('INSERT INTO approvals(revision,user_id) VALUES (?,?) ON CONFLICT DO NOTHING',(i,g.user['id']))
+    return redirect(f'/procedures/{row[1]}')
+
+@app.post('/procedures/<int:p>/archive')
+def archive(p):
+    with closing(db()) as c, c:
+        if not c.execute('SELECT 1 FROM revision_history WHERE procedure_id=?', (p,)).fetchone(): abort(404)
+        if request.form.get('restore'): c.execute('DELETE FROM archived_procedures WHERE procedure_id=?', (p,))
+        else: c.execute('INSERT INTO archived_procedures VALUES (?) ON CONFLICT DO NOTHING', (p,))
     return redirect('/')
+
+@app.get('/procedures/<int:p>')
+def procedure(p):
+    level = ROLES[g.user['role']][0]
+    with closing(db()) as c:
+        current = current_revisions(c).get(p)
+        history = [i for (i,) in c.execute('SELECT revision FROM revision_history WHERE procedure_id=? ORDER BY revision DESC', (p,))]
+        wanted = request.args.get('revision', type=int) if level else None
+        revision = wanted if wanted in history else None if wanted else current or (history[0] if level and history else None)
+        snap = load_snapshot(c, revision, approved_only=not level) if revision else None
+        if not snap: abort(404)
+        done = c.execute('SELECT completed_at FROM completions WHERE user_id=? AND revision=?', (g.user['id'], revision)).fetchone()
+        job = c.execute('SELECT status,error FROM video_jobs WHERE revision=?', (revision,)).fetchone()
+        video = bool(c.execute('SELECT 1 FROM videos WHERE revision=?', (revision,)).fetchone())
+        worker = worker_seen(c)
+    return render_template('procedure.html', p=p, snap=snap, current=current, latest=history[0], rules=renderers.rules_by_step(snap), done=done[0] if done else None, job=job, video=video, worker=worker)
+
 @app.get('/export/<int:i>/<kind>')
 def export(i,kind):
+    if kind not in ('checklist', 'diagram', 'pdf', 'svg', 'video', 'package'): abort(404)
+    level = ROLES[g.user['role']][0]
+    with closing(db()) as c:
+        if not level and i not in current_revisions(c).values(): abort(404)
+        # Editors may preview the diagram of a draft; every download requires approval.
+        snap = load_snapshot(c, i, approved_only=not (level and kind == 'svg' and request.args.get('inline')))
+        video = c.execute('SELECT data FROM videos WHERE revision=?', (i,)).fetchone() if kind in ('video', 'package') else None
+    if not snap or (kind == 'video' and not video): abort(404)
+    video = bytes(video[0]) if video else None
+    if kind == 'checklist': body, mime, ext = renderers.checklist_text(snap), 'text/plain', 'checklist.txt'
+    elif kind == 'diagram': body, mime, ext = renderers.mermaid(snap), 'text/plain', 'diagram.txt'
+    elif kind == 'pdf': body, mime, ext = renderers.pdf(snap), 'application/pdf', 'checklist.pdf'
+    elif kind == 'svg': body, mime, ext = renderers.svg(snap), 'image/svg+xml', 'diagram.svg'
+    elif kind == 'video': body, mime, ext = video, 'video/mp4', 'video.mp4'
+    else: body, mime, ext = renderers.package(snap, video), 'application/zip', 'package.zip'
+    inline = request.args.get('inline') and kind in ('svg', 'video', 'pdf')
+    response = send_file(io.BytesIO(body.encode() if isinstance(body, str) else body), mimetype=mime, as_attachment=not inline, download_name=f'revision-{i}-{ext}', max_age=0)
+    response.headers['X-Content-Type-Options'] = 'nosniff'
+    return response
+
+@app.post('/export/<int:i>/video')
+def request_video(i):
     with closing(db()) as c, c:
-        row=c.execute('SELECT title,steps FROM revisions WHERE id=? AND approved=1',(i,)).fetchone()
-        source=c.execute('SELECT recording,cues FROM revision_sources WHERE revision=?',(i,)).fetchone()
-        exceptions=load_exceptions(c,i)
-        brand=c.execute('SELECT id,organization,portal,primary_color FROM brands WHERE id=COALESCE((SELECT brand FROM approval_brands WHERE revision=?),1)',(i,)).fetchone()
-    if not row: abort(404)
-    title, raw = row
-    steps=json.loads(raw)
-    if kind=='checklist':
-        body=f'{brand[1]} | {brand[2]} — brand revision {brand[0]}\n{title} — revision {i}\n'+'\n'.join('[ ] '+s for s in steps)
-    elif kind=='diagram':
-        # Mermaid entity escapes prevent labels from introducing syntax.
-        def safe(s):
-            return ''.join(ch if ch.isalnum() or ch in ' .,:/-' else f'#{ord(ch)};' for ch in s)
-        body=f'%% Revision {i}; brand revision {brand[0]}\nflowchart TD\n  Brand["{safe(brand[1])} — {safe(brand[2])}"]\n  Brand --> S0\n  classDef branded fill:{brand[3]},color:#ffffff,stroke:{brand[3]};\n  class Brand branded;\n'+'\n'.join(f'  S{n}["{safe(s)}"]' for n,s in enumerate(steps))+'\n'+'\n'.join(f'  S{n} --> S{n+1}' for n in range(len(steps)-1))
-    else: abort(404)
-    if exceptions and kind=='checklist':
-        body+='\n\nExceptions (stop the normal procedure and follow the specified action):'
-        for step,condition,action in exceptions:
-            body+=f'\nStep {step+1}: If {condition}, then {action}'
-    if exceptions and kind=='diagram':
-        # Check exception conditions BEFORE the normal step. An exception ends this path.
-        grouped={}
-        for step,condition,action in exceptions:
-            grouped.setdefault(step,[]).append((condition,action))
-        def entry(n): return f'D{n}_0' if n in grouped else f'S{n}'
-        lines=[f'%% Revision {i}; brand revision {brand[0]}','flowchart TD',f'  Brand["{safe(brand[1])} — {safe(brand[2])}"]',f'  Brand --> {entry(0)}',f'  classDef branded fill:{brand[3]},color:#ffffff,stroke:{brand[3]};','  class Brand branded;']
-        for n,step_text in enumerate(steps):
-            lines.append(f'  S{n}["{safe(step_text)}"]')
-            rules=grouped.get(n,[])
-            for j,(condition,action) in enumerate(rules):
-                d=f'D{n}_{j}'; e=f'E{n}_{j}'
-                next_node=f'D{n}_{j+1}' if j+1<len(rules) else f'S{n}'
-                lines.extend([f'  {d}{{"{safe(condition)}?"}}',f'  {d} -->|Yes| {e}["{safe(action)}"]',f'  {e} --> STOP',f'  {d} -->|No| {next_node}'])
-            if n+1<len(steps): lines.append(f'  S{n} --> {entry(n+1)}')
-        lines.append('  STOP([Stop normal procedure])')
-        body='\n'.join(lines)
-    if source and kind=='checklist':
-        body+='\n\nSource recording '+str(source[0])+'\n'+'\n'.join(f'Step {n}: {cue[0]} - {cue[1]}' for n,cue in enumerate(json.loads(source[1]),1))
-    return Response(body,mimetype='text/plain',headers={'Content-Disposition':f'attachment; filename=revision-{i}-{kind}.txt'})
+        if not load_snapshot(c, i): abort(404)
+        c.execute("INSERT INTO video_jobs(revision,status) VALUES (?,'queued') ON CONFLICT(revision) DO UPDATE SET status='queued',error=NULL,token=NULL,lease_until=NULL WHERE video_jobs.status='failed'", (i,))
+        p = c.execute('SELECT procedure_id FROM revision_history WHERE revision=?', (i,)).fetchone()[0]
+    return redirect(f'/procedures/{p}?revision={i}#video')
+
+def worker_seen(c):
+    """True when the background worker reported in during the last three minutes, or is busy with a job."""
+    now = int(time.time())
+    return any(c.execute(sql, (limit,)).fetchone() for sql, limit in (
+        ('SELECT 1 FROM worker_status WHERE seen_at>?', now - 180),
+        ("SELECT 1 FROM transcription_jobs WHERE status='running' AND lease_until>?", now),
+        ("SELECT 1 FROM video_jobs WHERE status='running' AND lease_until>?", now)))
+
 @app.get('/health')
 def health():
-    with closing(db()) as c, c: c.execute('SELECT 1')
+    with closing(db()) as c: c.execute('SELECT 1')
     return {'status':'ok'}
 
+# --- training and sign-off ----------------------------------------------------------------------------
+def training_status(c):
+    """Current procedures and each person's status: 'done', 'outdated' (signed an older revision) or 'todo'."""
+    current = current_revisions(c)
+    titles = dict(c.execute('SELECT id,title FROM revisions').fetchall())
+    owner = dict(c.execute('SELECT revision,procedure_id FROM revision_history').fetchall())
+    signed = {}
+    for user, revision, when in c.execute('SELECT user_id,revision,completed_at FROM completions'):
+        signed.setdefault((user, owner.get(revision)), {})[revision] = when
+    def status(user, p):
+        seen = signed.get((user, p), {})
+        return ('done', seen[current[p]]) if current[p] in seen else ('outdated', max(seen.values())) if seen else ('todo', None)
+    return sorted(((p, r, titles[r]) for p, r in current.items()), key=lambda row: row[2].casefold()), status
+
+@app.get('/training')
+def training():
+    with closing(db()) as c:
+        procedures, status = training_status(c)
+    rows = [(p, r, title, *status(g.user['id'], p)) for p, r, title in procedures]
+    return render_template('training.html', rows=sorted(rows, key=lambda row: row[3] == 'done'), done=sum(row[3] == 'done' for row in rows))
+
+@app.post('/training/<int:i>/complete')
+def complete(i):
+    with closing(db()) as c, c:
+        if i not in current_revisions(c).values(): abort(409, 'This procedure changed while you were reading it. Open it again to see the current version.')
+        c.execute('INSERT INTO completions(user_id,revision) VALUES (?,?) ON CONFLICT DO NOTHING', (g.user['id'], i))
+    return redirect('/training')
+
+def training_matrix():
+    with closing(db()) as c:
+        procedures, status = training_status(c)
+        users = c.execute('SELECT id,name,username,role FROM users WHERE active=1 ORDER BY lower(name)').fetchall()
+    return procedures, [(name, username, role, [status(i, p) for p, _, _ in procedures]) for i, name, username, role in users]
+
+@app.get('/training/records')
+def training_records():
+    procedures, rows = training_matrix()
+    return render_template('records.html', procedures=procedures, rows=rows)
+
+@app.get('/training/records.csv')
+def training_csv():
+    procedures, rows = training_matrix()
+    def cell(v): return "'" + v if v[:1] in ('=', '+', '-', '@', '\t', '\r') else v  # stop spreadsheets running formulas
+    out = io.StringIO()
+    writer = csv.writer(out)
+    writer.writerow(['Name', 'Email', 'Role', 'Procedure', 'Current revision', 'Status', 'Signed off (UTC)'])
+    for name, username, role, states in rows:
+        for (_, revision, title), (state, when) in zip(procedures, states):
+            writer.writerow([cell(name), cell(username), ROLES[role][1], cell(title), revision, {'done': 'Complete', 'outdated': 'Needs review of new revision', 'todo': 'Not started'}[state], when or ''])
+    return Response(out.getvalue(), mimetype='text/csv', headers={'Content-Disposition': 'attachment; filename=training-records.csv'})
+
+# --- recordings and transcripts -----------------------------------------------------------------------
 MAX_RECORDING = 50 * 1024 * 1024
 MAX_LIBRARY = 500 * 1024 * 1024
 
@@ -210,25 +456,25 @@ def recordings():
         if not upload or not upload.filename: abort(400)
         name = PurePath(upload.filename.replace(chr(92), '/')).name
         if len(name)>200 or any(ord(ch)<32 or ord(ch)==127 for ch in name): abort(400)
-        if PurePath(name).suffix.lower() not in {'.wav','.mp3','.m4a','.mp4','.webm','.ogg','.flac'}: abort(415)
+        if PurePath(name).suffix.lower() not in {'.wav','.mp3','.m4a','.mp4','.webm','.ogg','.flac'}: abort(415,'Use a WAV, MP3, M4A, MP4, WebM, OGG or FLAC file.')
         data = upload.stream.read(MAX_RECORDING+1)
-        if not data: abort(400)
-        if len(data)>MAX_RECORDING: abort(413)
+        if not data: abort(400,'That file is empty.')
+        if len(data)>MAX_RECORDING: abort(413,'Recordings can be up to 50 MiB each.')
         with closing(db()) as c, c:
             database.begin_write(c)
             total = c.execute('SELECT COALESCE(SUM(length(media)),0) FROM recordings').fetchone()[0]
-            if total+len(data)>MAX_LIBRARY: abort(413)
+            if total+len(data)>MAX_LIBRARY: abort(413,'The library is full (500 MiB). Delete recordings you no longer need.')
             c.execute('INSERT INTO recordings(name,media) VALUES (?,?)',(name,data))
         return redirect('/recordings')
     with closing(db()) as c:
-        rows=c.execute('SELECT id,name,length(media),created_at FROM recordings ORDER BY id DESC').fetchall()
+        rows=c.execute('SELECT id,name,length(media),created_at,(SELECT COUNT(*) FROM transcripts WHERE recording=recordings.id) FROM recordings ORDER BY id DESC').fetchall()
     return render_template("recordings.html",rows=rows)
 
 @app.get('/recordings/<int:i>')
 def recording_download(i):
     with closing(db()) as c:
         row=c.execute('SELECT name,media FROM recordings WHERE id=?',(i,)).fetchone()
-    if not row: abort(404)
+    if not row or not len(row[1]): abort(404)
     response=send_file(io.BytesIO(row[1]),mimetype='application/octet-stream',as_attachment=True,download_name=row[0],max_age=0)
     response.headers['X-Content-Type-Options']='nosniff'
     response.headers['Cache-Control']='no-store'
@@ -292,6 +538,21 @@ def branding():
     return render_template("branding.html")
 
 
+def transcript_text():
+    body = request.form.get('transcript','').replace('\r\n', '\n').strip()
+    if not 1 <= len(body) <= 200000: abort(400, 'Paste a transcript of up to 200,000 characters.')
+    if not cues_from_transcript(body): abort(400, 'No text could be read from that transcript. Paste SRT, WebVTT or plain text.')
+    return body
+
+@app.post('/transcripts')
+def paste_transcript():
+    name, body = request.form.get('name','').strip(), transcript_text()
+    if not 1 <= len(name) <= 120 or not name.isprintable(): abort(400, 'Give the transcript a name of up to 120 characters.')
+    with closing(db()) as c, c:  # an empty media value marks a transcript without a recording
+        i = c.execute('INSERT INTO recordings(name,media) VALUES (?,?) RETURNING id', (name, b'')).fetchone()[0]
+        c.execute('INSERT INTO transcripts VALUES (?,?)', (i, body))
+    return redirect(f'/recordings/{i}/draft')
+
 @app.route('/recordings/<int:i>/transcript', methods=['GET','POST'])
 def recording_transcript(i):
     with closing(db()) as c:
@@ -300,11 +561,16 @@ def recording_transcript(i):
     if not row: abort(404)
     if request.method=='POST' and not saved:
         with closing(db()) as c, c:
-            c.execute("INSERT INTO transcription_jobs(recording,status) VALUES (?, 'queued') ON CONFLICT(recording) DO UPDATE SET status='queued',error=NULL,token=NULL,lease_until=NULL WHERE transcription_jobs.status='failed'",(i,))
+            if 'transcript' in request.form:
+                c.execute('INSERT INTO transcripts VALUES (?,?) ON CONFLICT DO NOTHING',(i,transcript_text()))
+                c.execute('DELETE FROM transcription_jobs WHERE recording=?',(i,))
+            else:
+                c.execute("INSERT INTO transcription_jobs(recording,status) VALUES (?, 'queued') ON CONFLICT(recording) DO UPDATE SET status='queued',error=NULL,token=NULL,lease_until=NULL WHERE transcription_jobs.status='failed'",(i,))
         return redirect(request.path)
     with closing(db()) as c:
         job=c.execute('SELECT status,error FROM transcription_jobs WHERE recording=?',(i,)).fetchone()
-    return render_template("transcript.html",name=row[0],saved=saved,job=job,i=i)
+        worker=worker_seen(c)
+    return render_template("transcript.html",name=row[0],saved=saved,job=job,i=i,worker=worker)
 
 
 @app.route('/recordings/<int:i>/draft', methods=['GET','POST'])
@@ -312,8 +578,8 @@ def source_draft(i):
     with closing(db()) as c:
         row=c.execute('SELECT recordings.name,transcripts.body FROM recordings JOIN transcripts ON recordings.id=transcripts.recording WHERE recordings.id=?',(i,)).fetchone()
     if not row: abort(404)
-    cues=cues_from_srt(row[1])
-    if not cues: return 'No valid timestamped cues. Review the transcript.',422
+    cues=cues_from_transcript(row[1])
+    if not cues: abort(422,'This transcript has no readable text to build steps from.')
     suggestions={}
     error=None
     with closing(db()) as c:
@@ -327,7 +593,7 @@ def source_draft(i):
     elif request.method=='POST':
         title=request.form.get('title','').strip()
         selections=request.form.getlist('cue')
-        if not 1<=len(title)<=120 or not 1<=len(selections)<=15 or len(set(selections))!=len(selections): abort(400)
+        if not 1<=len(title)<=120 or not 1<=len(selections)<=MAX_STEPS or len(set(selections))!=len(selections): abort(400,f'Give the procedure a title and tick between 1 and {MAX_STEPS} lines to include.')
         steps=[]; sources=[]
         for selection in selections:
             if not selection.isascii() or not selection.isdigit() or len(selection)>6: abort(400)
@@ -337,10 +603,8 @@ def source_draft(i):
             if not 1<=len(step)<=500: abort(400)
             steps.append(step); sources.append(cues[n])
         with closing(db()) as c,c:
-            revision=c.execute('INSERT INTO revisions(title,steps) VALUES (?,?) RETURNING id',(title,json.dumps(steps))).fetchone()[0]
-            c.execute('INSERT INTO revision_history(revision,procedure_id) VALUES (?,?)',(revision,revision))
-            c.execute('INSERT INTO revision_sources VALUES (?,?,?)',(revision,i,json.dumps(sources)))
-        return redirect('/')
+            revision=insert_revision(c,title,steps,source=(i,json.dumps(sources)))
+        return redirect(f'/procedures/{revision}')
     return render_template("source_draft.html",i=i,name=row[0],cues=cues,suggestions=suggestions,error=error,enabled=bool(config),provider_label=PROVIDERS[config['provider']][0] if config else '')
 
 
@@ -353,22 +617,28 @@ def edit_revision(i):
         title,raw,procedure=row
         steps=json.loads(raw)
         source=c.execute('SELECT recording,cues FROM revision_sources WHERE revision=?',(i,)).fetchone()
+        cues=json.loads(source[1]) if source else None
         exceptions=load_exceptions(c,i)
         latest=c.execute('SELECT MAX(revision) FROM revision_history WHERE procedure_id=?',(procedure,)).fetchone()[0]
-        if latest!=i: abort(409,'A newer revision exists. Return to the dashboard.')
+        if latest!=i: abort(409,'A newer revision exists. Return to the procedure register and correct that one.')
         if request.method=='POST':
             new_title=request.form.get('title','').strip()
             new_steps=[v.strip() for v in request.form.getlist('step')]
-            if not 1<=len(new_title)<=120 or len(new_steps)!=len(steps) or any(not 1<=len(v)<=500 for v in new_steps): abort(400)
+            # Each step carries a key: its old position ("0", "1", ...) or "n<number>" for an added step.
+            # Keys let sources and exceptions follow their step through reordering.
+            keys=request.form.getlist('step_key') or [str(n) for n in range(len(steps))]
+            if not 1<=len(new_title)<=120: abort(400,'Give the procedure a title of up to 120 characters.')
+            if len(keys)!=len(new_steps) or len(set(keys))!=len(keys) or not 1<=len(new_steps)<=MAX_STEPS: abort(400,f'A procedure needs between 1 and {MAX_STEPS} steps.')
+            if any(not 1<=len(v)<=500 for v in new_steps): abort(400,'Each step needs text of up to 500 characters. Remove steps you no longer need.')
+            old={str(n) for n in range(len(steps))}
+            if any(k not in old and not re.fullmatch(r'n[0-9]{1,4}',k) for k in keys): abort(400)
             try:
-                rules=parse_exceptions(request.form,len(steps)) if 'exceptions_present' in request.form else exceptions
+                rules=parse_exceptions(request.form,keys) if 'exceptions_present' in request.form else [[keys.index(str(n)),q,a] for n,q,a in exceptions if str(n) in keys]
             except ValueError as exc: abort(400,str(exc))
-            new_id=c.execute('INSERT INTO revisions(title,steps) VALUES (?,?) RETURNING id',(new_title,json.dumps(new_steps))).fetchone()[0]
-            if rules: c.execute('INSERT INTO revision_exceptions VALUES (?,?)',(new_id,json.dumps(rules)))
-            c.execute('INSERT INTO revision_history VALUES (?,?,?)',(new_id,procedure,i))
-            if source: c.execute('INSERT INTO revision_sources VALUES (?,?,?)',(new_id,*source))
-            return redirect('/')
-    return render_template("edit_revision.html",i=i,title=title,steps=steps,cues=json.loads(source[1]) if source else None,rules=exceptions+[None]*(3-len(exceptions)))
+            moved=[cues[int(k)] if k in old else None for k in keys] if source else None
+            insert_revision(c,new_title,new_steps,rules,procedure,i,(source[0],json.dumps(moved)) if source and any(moved) else None)
+            return redirect(f'/procedures/{procedure}?revision={c.execute("SELECT MAX(revision) FROM revision_history WHERE procedure_id=?",(procedure,)).fetchone()[0]}')
+    return render_template("edit_revision.html",i=i,p=procedure,title=title,steps=steps,cues=cues,rules=exceptions+[None]*(3-len(exceptions)),max_steps=MAX_STEPS)
 
 
 # The deployment operator controls the network destination, not browser input.
@@ -432,7 +702,7 @@ def load_exceptions(c, revision):
     return json.loads(row[0]) if row else []
 
 
-def parse_exceptions(form, step_count):
+def parse_exceptions(form, keys):
     indices=form.getlist('exception_step')
     conditions=form.getlist('exception_condition')
     actions=form.getlist('exception_action')
@@ -443,45 +713,62 @@ def parse_exceptions(form, step_count):
     for raw,condition,action in zip(indices,conditions,actions):
         condition=condition.strip(); action=action.strip()
         if not raw and not condition and not action: continue
-        if raw not in {str(n) for n in range(step_count)} or not 1<=len(condition)<=200 or not 1<=len(action)<=500 or not condition.isprintable() or not action.isprintable():
-            raise ValueError('Each exception requires a valid step, condition and action.')
-        key=(int(raw),condition.casefold())
-        if key in seen: raise ValueError('Duplicate exception condition.')
-        seen.add(key); rules.append([int(raw),condition,action])
+        if raw not in keys or not 1<=len(condition)<=200 or not 1<=len(action)<=500 or not condition.isprintable() or not action.isprintable():
+            raise ValueError('Each exception needs a step that still exists, a condition and an action, each on a single line.')
+        key=(keys.index(raw),condition.casefold())
+        if key in seen: raise ValueError('Two exceptions on the same step have the same condition.')
+        seen.add(key); rules.append([key[0],condition,action])
     return sorted(rules,key=lambda r:r[0])
 
-
+# --- administration -----------------------------------------------------------------------------------
 @app.get('/admin')
 def admin():
     with closing(db()) as c:
-        username=c.execute('SELECT username FROM owner WHERE id=1').fetchone()
         config=load_ai_config(c)
-        recordings=c.execute('SELECT COUNT(*) FROM recordings').fetchone()[0]
-        jobs=dict(c.execute('SELECT status,COUNT(*) FROM transcription_jobs GROUP BY status'))
-        procedures=c.execute('SELECT COUNT(DISTINCT procedure_id) FROM revision_history').fetchone()[0]
-    return render_template('admin.html',username=username[0] if username else 'Not configured',model=(PROVIDERS[config['provider']][0]+' · '+config['model']) if config else 'Off',recordings=recordings,jobs=jobs,procedures=procedures)
+        count=lambda sql: c.execute(sql).fetchone()[0]
+        facts=[('Procedures staff can see',len(current_revisions(c))),('Recordings',count('SELECT COUNT(*) FROM recordings')),
+               ('Media storage used',f"{count('SELECT COALESCE(SUM(length(media)),0) FROM recordings')/1048576:.1f} of {MAX_LIBRARY//1048576} MiB")]
+        for label,table in (('transcription','transcription_jobs'),('video','video_jobs')):
+            jobs=dict(c.execute(f'SELECT status,COUNT(*) FROM {table} GROUP BY status').fetchall())
+            facts.append((f'{label.capitalize()} jobs',f"{jobs.get('queued',0)} queued, {jobs.get('running',0)} running, {jobs.get('failed',0)} failed"))
+        facts.append(('Background worker','Running' if worker_seen(c) else 'Not running'))
+        people=count('SELECT COUNT(*) FROM users WHERE active=1')
+    return render_template('admin.html',model=(PROVIDERS[config['provider']][0]+' · '+config['model']) if config else 'Off',facts=facts,people=people)
 
-@app.route('/admin/account',methods=['GET','POST'])
-def admin_account():
-    with closing(db()) as c,c:
-        owner=c.execute('SELECT username,password_hash FROM owner WHERE id=1').fetchone()
-        if not owner: return redirect('/setup')
-        if request.method=='POST':
-            username=request.form.get('username','').strip()
-            current=request.form.get('current_password','')
-            password=request.form.get('new_password','')
-            if not check_password_hash(owner[1],current):
-                return render_template('account.html',username=owner[0],error='Current password is incorrect.'),400
-            if not 1<=len(username)<=80 or not username.isprintable() or (password and not 12<=len(password)<=256): abort(400)
-            c.execute('UPDATE owner SET username=?,password_hash=? WHERE id=1',(username,generate_password_hash(password) if password else owner[1]))
-            revoke_sessions(c)
-            session.clear()
-            return redirect('/login')
-    return render_template('account.html',username=owner[0],error=None)
+@app.get('/admin/backup')
+def backup_page():
+    return render_template('backup.html')
 
-@app.post('/admin/sessions/revoke')
-def admin_revoke_sessions():
-    with closing(db()) as c, c:
-        revoke_sessions(c)
+@app.post('/admin/backup')
+def backup_download():
+    with closing(db()) as c:
+        out=backup.create(c,include_media=bool(request.form.get('media')))
+    response=send_file(out,mimetype='application/zip',as_attachment=True,download_name=time.strftime('training-studio-backup-%Y-%m-%d.zip',time.gmtime()),max_age=0)
+    response.headers['Cache-Control']='no-store'
+    return response
+
+@app.post('/admin/restore')
+def restore():
+    upload=request.files.get('backup')
+    if request.form.get('confirm','').strip().upper()!='REPLACE': abort(400,'Type REPLACE to confirm. Nothing was changed.')
+    if not upload or not upload.filename: abort(400,'Choose a backup file. Nothing was changed.')
+    try:
+        with closing(db()) as c,c:
+            database.begin_write(c)
+            backup.restore(c,upload.stream)
+    except ValueError as exc: abort(400,f'{exc} Nothing was changed.')
     session.clear()
     return redirect('/login')
+
+# --- help ---------------------------------------------------------------------------------------------
+@app.get('/help')
+def help_index():
+    level=ROLES[g.user['role']][0]
+    return render_template('help.html',topics=[t for t in TOPICS if t[2]<=level],slug=None,body=None)
+
+@app.get('/help/<slug>')
+def help_topic(slug):
+    level=ROLES[g.user['role']][0]
+    topics=[t for t in TOPICS if t[2]<=level]
+    if slug not in {t[0] for t in topics}: abort(404)
+    return render_template('help.html',topics=topics,slug=slug,body=topic_html(slug))
