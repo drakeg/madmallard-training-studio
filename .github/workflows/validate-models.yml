@@ -52,12 +52,13 @@ jobs:
       - run: pip install -r requirements.txt
       - run: curl -fsSL https://ollama.com/install.sh | sh
       - name: Draft with small local models
-        continue-on-error: true # a small model dropping a safety fact is a finding, not a broken build
         run: |
-          for n in $(seq 20); do curl -fsS http://127.0.0.1:11434/api/tags && break; sleep 1; done
+          curl -fsS http://127.0.0.1:11434/api/tags > /dev/null 2>&1 || (ollama serve > /tmp/ollama.log 2>&1 &)
+          for n in $(seq 20); do curl -fsS http://127.0.0.1:11434/api/tags > /dev/null 2>&1 && break; sleep 1; done
+          curl -fsS http://127.0.0.1:11434/api/tags
           for model in llama3.2:3b qwen2.5:3b; do
             ollama pull "$model" > /dev/null 2>&1
-            python validate.py ai --provider ollama --model "$model" | tee -a "$GITHUB_STEP_SUMMARY" || true
+            python validate.py ai --provider ollama --model "$model" | tee -a "$GITHUB_STEP_SUMMARY" || true # a dropped fact is a finding, not a broken build
             # The same model through the OpenAI-compatible path that LM Studio uses.
             python -c "import validate; validate.run_ai([{'provider':'openai_compatible','model':'$model','endpoint':'http://127.0.0.1:11434/v1'}])" | tee -a "$GITHUB_STEP_SUMMARY"
           done
