@@ -2,11 +2,13 @@
 
 ## What's in a backup
 
-One ZIP file with procedures and all revisions, approvals, people, training records, branding, transcripts and AI choices. Recordings and rendered videos are included if you tick the box.
+One ZIP file with procedures and all revisions, approvals, people, jobs, training records, branding, transcripts and AI choices. Recordings and rendered videos are included if you tick the box.
 
 Left out on purpose: AI keys, signed-in sessions and the login lockout list. Enter AI keys again after a restore.
 
 The file holds names, email addresses and password hashes. Store it somewhere private.
+
+If you use [recording storage](deployment.md#recording-storage), a backup with recordings contains copies of the files and can be restored anywhere. A backup without them remembers where the files are, so audio still plays after a restore on a site connected to the same bucket. Restoring never deletes files from the bucket.
 
 ## Make a backup
 

@@ -140,8 +140,8 @@ def suggest(cues, config):
                             'messages': [{'role': 'system', 'content': SYSTEM}, {'role': 'user', 'content': prompt}]},
                             timeout=LOCAL_TIMEOUT)
             text = data['message']['content']
-        elif p == 'anthropic':
-            data = _request(base + '/messages', {'model': model, 'max_tokens': 2048, 'temperature': 0, 'system': SYSTEM,
+        elif p == 'anthropic':  # current Claude models reject sampling settings such as temperature, and may spend tokens thinking
+            data = _request(base + '/messages', {'model': model, 'max_tokens': 8192, 'system': SYSTEM,
                             'messages': [{'role': 'user', 'content': prompt}]}, headers=h)
             text = ''.join(part.get('text', '') for part in data['content'])
         elif p == 'gemini':

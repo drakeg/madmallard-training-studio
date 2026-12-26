@@ -20,3 +20,4 @@ table{border-collapse:collapse;background:#fff;width:100%;font-size:14px}th,td{b
 @media print{.sidebar,.topbar,footer,.procedure-grid aside,.signoff,.actions{display:none!important}.shell,.procedure-grid{display:block}}
 .workspace-grid>.panel+.panel,.stack>.panel+.panel{margin-top:0}form+p{margin-top:12px}main>form h2{margin-top:30px}.page-heading .button{flex:none}
 @media(max-width:850px){.shell{grid-template-rows:auto 1fr}}
+.job-choices{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:20px;margin-bottom:16px}.job-choices .choice{overflow-wrap:anywhere}input[type=checkbox]{width:auto;flex:none}progress{width:100%;margin-top:12px;accent-color:var(--accent)}.state-na{color:var(--muted)}@media(max-width:480px){.job-choices{grid-template-columns:minmax(0,1fr)}}

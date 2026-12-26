@@ -13,16 +13,16 @@ TOPICS = [
     ('writing-procedures', 'Writing, approving and tracking', 1, 'Drafts, corrections, exceptions, approval and training records.'),
     ('recordings-and-ai', 'Recordings, transcripts and AI', 1, 'Turn a spoken walkthrough into steps.'),
     ('exports-and-video', 'Printouts, diagrams, video and packages', 1, 'What each download is for.'),
-    ('admin-guide', 'Administrator guide', 2, 'People, roles, branding, AI, records and routine upkeep.'),
+    ('admin-guide', 'Administrator guide', 2, 'People, roles, jobs, branding, AI, records and routine upkeep.'),
     ('backup-and-restore', 'Backup and restore', 2, 'Keep a copy, or move to another server.'),
-    ('deployment', 'Installing and hosting', 2, 'Vercel with Neon, Docker, and the background worker.'),
+    ('deployment', 'Installing and hosting', 2, 'Vercel with Neon, Docker, recording storage and the background worker.'),
     ('troubleshooting', 'Troubleshooting', 0, 'What a message means and how to fix it.'),
 ]
 # Endpoint -> the topic its "Help with this page" link opens
 HELP_FOR = {'index': 'getting-started', 'training': 'staff-guide', 'procedure': 'staff-guide', 'account': 'staff-guide',
             'edit_revision': 'writing-procedures', 'recordings': 'recordings-and-ai', 'recording_transcript': 'recordings-and-ai',
             'source_draft': 'recordings-and-ai', 'training_records': 'writing-procedures', 'admin': 'admin-guide', 'people': 'admin-guide',
-            'branding': 'admin-guide', 'ai_settings': 'recordings-and-ai', 'backup_page': 'backup-and-restore'}
+            'branding': 'admin-guide', 'ai_settings': 'recordings-and-ai', 'jobs': 'admin-guide', 'storage_page': 'deployment', 'backup_page': 'backup-and-restore'}
 
 
 @lru_cache(maxsize=None)

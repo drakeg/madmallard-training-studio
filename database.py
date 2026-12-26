@@ -43,6 +43,13 @@ SCHEMA = [
     'CREATE TABLE IF NOT EXISTS videos (revision INTEGER PRIMARY KEY, data {blob} NOT NULL)',
     'CREATE TABLE IF NOT EXISTS video_jobs (revision INTEGER PRIMARY KEY, status TEXT NOT NULL, error TEXT, token TEXT, lease_until {bigint})',
     'CREATE TABLE IF NOT EXISTS worker_status (id INTEGER PRIMARY KEY CHECK(id=1), seen_at {bigint} NOT NULL)',
+    # Jobs. A procedure without a job applies to everyone, so existing workspaces keep working unchanged.
+    'CREATE TABLE IF NOT EXISTS jobs (id {pk}, name TEXT NOT NULL UNIQUE)',
+    'CREATE TABLE IF NOT EXISTS user_jobs (user_id INTEGER NOT NULL, job_id INTEGER NOT NULL, PRIMARY KEY(user_id,job_id))',
+    'CREATE TABLE IF NOT EXISTS procedure_jobs (procedure_id INTEGER NOT NULL, job_id INTEGER NOT NULL, PRIMARY KEY(procedure_id,job_id))',
+    # Recordings held in object storage; their `media` column is empty.
+    'CREATE TABLE IF NOT EXISTS recording_objects (recording INTEGER PRIMARY KEY, bucket TEXT NOT NULL, key TEXT NOT NULL, size {bigint} NOT NULL)',
+    'CREATE TABLE IF NOT EXISTS pending_uploads (key TEXT PRIMARY KEY, name TEXT NOT NULL, size {bigint} NOT NULL, user_id INTEGER NOT NULL, created_at {bigint} NOT NULL)',
     'CREATE TABLE IF NOT EXISTS app_secret (id INTEGER PRIMARY KEY CHECK(id=1), value TEXT NOT NULL)',
 ]
 SQLITE_TYPES = {'pk': 'INTEGER PRIMARY KEY', 'blob': 'BLOB', 'now': 'CURRENT_TIMESTAMP', 'bigint': 'INTEGER'}

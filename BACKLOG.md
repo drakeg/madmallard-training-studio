@@ -1,12 +1,10 @@
 # Backlog
 Highest priority first within each group. Scheduled work is in [SPRINTS.md](SPRINTS.md).
 
-## P0: scheduled for Sprint 8
-- Object storage for recordings, with direct browser upload
-- Procedure assignment by job
-- Command-line reset for a sole admin
-- Whole-handbook PDF
-- Validation with a real Whisper model and with each AI provider
+## P0: left from Sprint 8, needs the owner
+- Transcribe three real park recordings and add the results to [validation/RESULTS.md](validation/RESULTS.md)
+- Run AI drafting with a ChatGPT, a Claude and a Gemini key
+- Connect a real bucket to the hosted site and upload a 50 MiB recording
 
 ## P1
 - Media validation: decode uploads before storing them
@@ -28,3 +26,4 @@ Highest priority first within each group. Scheduled work is in [SPRINTS.md](SPRI
 - Spanish interface
 - Custom domains and email branding
 - Several parks in one installation, only after isolation between them is tested
+- Move recordings already in the database into the bucket

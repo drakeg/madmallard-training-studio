@@ -10,11 +10,11 @@
 
 **The site shows the setup page again and your data is gone.** On Vercel, this means no database is connected, so storage was temporary. An admin should connect Neon and redeploy.
 
-**The only admin forgot their password.** Nobody can reset it from inside the site. Whoever runs the server needs to change it in the database, which is why we suggest keeping two admins.
+**The only admin forgot their password.** Whoever runs the server can reset it with [one command](deployment.md#reset-a-forgotten-password).
 
 ## Procedures
 
-**Staff can't see a procedure.** It hasn't been approved, or it's archived. Check its label in the register.
+**Staff can't see a procedure.** It hasn't been approved, it's archived, or it belongs to a job they don't have. Check its label in the register and the Jobs page.
 
 **"A newer revision exists."** Someone saved a correction after you opened the page. Go back to Procedures and work from the latest one.
 
@@ -24,7 +24,11 @@
 
 ## Recordings and AI
 
-**Upload fails on a hosted site.** The file is over about 4 MB. Compress it, record a shorter clip, or paste a transcript.
+**Upload fails on a hosted site.** Without recording storage, files over about 4 MB are refused. Compress it, record a shorter clip, paste a transcript, or ask an admin to connect storage.
+
+**"The upload was interrupted" every time.** The bucket probably doesn't allow uploads from this site's address. An admin should open Recording storage, press Check storage and add the rule it shows.
+
+**"This recording is in a storage bucket this server is not connected to."** The `S3_` settings are missing or name another bucket. On a background worker, copy them from the site.
 
 **Transcription or video stays on "Queued".** The background worker isn't running. An admin can check the admin console and start it. Meanwhile you can paste a transcript.
 

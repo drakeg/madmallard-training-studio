@@ -6,7 +6,7 @@
 |---|---|---|
 | Good for | Staff using phones anywhere | One office, larger recordings |
 | Always available | Yes | While the computer is on |
-| Largest upload | About 4 MB | 50 MiB |
+| Largest upload | 50 MiB with [recording storage](#recording-storage), otherwise about 4 MB | 50 MiB |
 | Transcription and video | Needs a worker on another computer | Built in |
 | Local AI models | No | Yes |
 
@@ -18,6 +18,28 @@
 4. Open the site **right away** and create your admin account.
 
 No other settings are needed. Tables are created on the first visit. If you skip step 2, the site runs on temporary storage and loses everything when Vercel restarts it.
+
+## Recording storage
+
+Optional. With a private storage bucket connected, browsers send recordings straight to it, so Vercel's limit of about 4 MB no longer applies. Any S3-compatible service works, such as Cloudflare R2, AWS S3 or Backblaze B2. These steps use R2:
+
+1. In Cloudflare, open **R2** and create a bucket just for Training Studio. Leave public access off.
+2. Create an R2 API token with **Object Read & Write** permission, limited to that bucket.
+3. In Vercel, open the project's **Settings → Environment Variables** and add:
+
+| Variable | Value |
+|---|---|
+| `S3_ENDPOINT` | `https://ACCOUNT_ID.r2.cloudflarestorage.com`, without the bucket name |
+| `S3_BUCKET` | The bucket's name |
+| `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` | From the token |
+| `S3_REGION` | Leave out for R2. For AWS, the bucket's region, such as `us-east-1` |
+
+4. Redeploy, then open **Admin console → Recording storage** and press **Check storage**.
+5. If "Allow uploads from this site" fails, copy the rule shown there into the bucket's **CORS policy** and check again. A token limited to one bucket usually can't change this itself.
+
+Links to files are signed and expire: one hour for an upload, five minutes for a download. Recordings already in the database stay there and keep working. If you change your site's address, run the check again.
+
+A [background worker](#background-worker) that serves a hosted site needs the same `S3_` settings in its `.env`. Without them it can't read the recordings.
 
 ## Docker
 
@@ -45,6 +67,7 @@ All are optional and set as environment variables, or in `.env` for Docker.
 | `PORT`, `BIND_ADDRESS` | Where Docker listens. Default `127.0.0.1:8098` |
 | `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY` | AI keys, instead of saving them in AI settings. In Docker, add them to `compose.yaml` |
 | `OLLAMA_URL` | Address of Ollama |
+| `S3_ENDPOINT`, `S3_BUCKET`, `S3_REGION`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` | [Recording storage](#recording-storage) |
 | `WHISPER_MODELS_DIR`, `WHISPER_MODEL_FILE` | Folder and file name of the speech model for the Docker worker |
 | `WHISPER_MODEL`, `WHISPER_BIN`, `FFMPEG_BIN` | Paths used when running the worker without Docker |
 
@@ -72,6 +95,35 @@ docker compose --profile transcription run --rm worker python worker.py --once
 ### Run it without Docker
 
 Install FFmpeg and whisper.cpp, set `WHISPER_MODEL` to the model's full path, and run `python worker.py` with the same database settings as the site.
+
+## Reset a forgotten password
+
+If nobody can sign in as an admin, whoever runs the server can set a new temporary password. It works for any active account, signs that person out everywhere and clears sign-in lockouts.
+
+With Docker:
+
+```
+docker compose exec studio python manage.py reset-password you@example.com
+```
+
+For a hosted site, put the site's Neon connection string in `.env` as `DATABASE_URL` and run this on your own computer:
+
+```
+docker compose run --rm studio python manage.py reset-password you@example.com
+```
+
+Without Docker, run `python manage.py reset-password you@example.com` with the same database settings as the site. The command says which database it changed. There is deliberately no web page for this.
+
+## Check speech and AI models
+
+`validate.py` tests real models on your own computer and prints accuracy and timing:
+
+```
+python validate.py whisper walkthrough.m4a
+python validate.py ai
+```
+
+Run `python validate.py --help` for details. The AI check sends a short made-up transcript to the provider, which may charge a small amount.
 
 ## Upgrade
 

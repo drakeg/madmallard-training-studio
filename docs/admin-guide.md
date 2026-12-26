@@ -6,7 +6,8 @@
 2. In **Branding**, set your campground name, color and logo.
 3. Write or import a procedure, then approve it.
 4. In **People**, add your staff.
-5. In **Backup**, download your first backup.
+5. If people do different work, add **Jobs**.
+6. In **Backup**, download your first backup.
 
 The Procedures page lists the steps you still have to do until they're finished.
 
@@ -28,7 +29,20 @@ The Procedures page lists the steps you still have to do until they're finished.
 
 You can't change your own role or deactivate yourself, so there is always at least one admin.
 
-**Keep two admins.** If the only admin forgets their password, nobody can reset it from inside the site.
+**Keep two admins.** If the only admin forgets their password, it can only be [reset from the server](deployment.md#reset-a-forgotten-password).
+
+## Jobs
+
+Without jobs, everyone gets every approved procedure. That suits a small team. Add jobs when people need different training:
+
+1. Go to **Jobs** and add one, such as Front desk.
+2. Tick its procedures and its people, then save. You can also tick jobs while adding a new person.
+
+- **A procedure that isn't ticked for any job goes to everyone.** The Jobs page lists these. Leave fire safety and similar basics there.
+- A person can have several jobs. Someone with none gets only what is for everyone.
+- **My training**, training records and the CSV file cover only what applies to each person. Staff can't open procedures from other jobs. Editors and admins can open everything, but only sign off their own.
+- Changing jobs never deletes a sign-off. It counts again if the procedure is reassigned.
+- Deleting a job sends procedures that had only that job to everyone. You're shown which ones first.
 
 ## Branding
 
@@ -40,6 +54,10 @@ Branding changes the site right away. Procedures already approved keep the look 
 
 AI is optional. See [Set up AI](recordings-and-ai.md#set-up-ai-admins).
 
+## Recording storage
+
+Shows whether recordings go to a storage bucket or the database, and checks the connection. See [Recording storage](deployment.md#recording-storage).
+
 ## The admin console
 
 **Workspace activity** shows storage used, and waiting or failed jobs. A growing queue with the worker "Not running" means the [background worker](deployment.md#background-worker) needs starting.
@@ -49,7 +67,7 @@ AI is optional. See [Set up AI](recordings-and-ai.md#set-up-ai-admins).
 - Five wrong passwords from one network, or 20 for one account, lock sign-in for 15 minutes. Resetting a person's password clears their account lock.
 - Passwords are stored as one-way hashes. Nobody can read them, including you.
 - Use HTTPS for any site reached over the internet. Vercel does this for you.
-- Don't put guest details, card numbers or alarm codes in procedures. All staff can read them.
+- Don't put guest details, card numbers or alarm codes in procedures. Staff can read every procedure that applies to them.
 
 ## Routine
 
