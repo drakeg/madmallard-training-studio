@@ -18,11 +18,15 @@ Go to **Recording library** and choose a WAV, MP3, M4A, MP4, WebM, OGG or FLAC f
 
 An admin can [connect recording storage](deployment.md#recording-storage). Uploads then show their progress; keep the page open until yours finishes.
 
+The app looks at the content of each file, not its name, and refuses anything that isn't a recording. A damaged recording can still pass this check; transcription then tells you that it has no readable sound.
+
 ## Get a transcript
 
 **Automatically.** Open the recording and press **Transcribe this recording**. It joins a queue that the background worker handles. The audio isn't sent to a cloud service. If the page says the worker isn't running, an admin needs to [start it](deployment.md#background-worker).
 
 **By pasting.** Many phones, meeting tools and video sites can produce a transcript. Paste it on the recording's page, or use **Paste a transcript** in the library if you don't need to keep the audio. SRT and WebVTT keep their times. Plain text works too, with each line treated as one item.
+
+**Fix mistakes.** Open the transcript and use **Correct the transcript** for misheard words. Do it before you build steps, because procedures keep the words they were made from.
 
 ## Build the procedure
 
@@ -30,7 +34,8 @@ Press **Build procedure**. Every line of the transcript appears with its origina
 
 1. Tick the lines that are real steps, up to 15.
 2. Rewrite each as a short instruction.
-3. Give it a title and press **Save as draft for approval**.
+3. If a line only adds to the step before it, tick **Part of the step above** and put the full wording in that step. Both lines stay attached as its source.
+4. Give it a title and press **Save as draft for approval**.
 
 Steps are saved in transcript order. You can reorder them later with **Correct**. The original words stay attached to each step, so a reviewer can check the source.
 

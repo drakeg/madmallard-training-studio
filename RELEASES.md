@@ -1,7 +1,23 @@
 # Releases
-No production release yet. Use semantic versioning from v1.0.0 (see Sprint 9 in SPRINTS.md).
+No production release yet. Use semantic versioning from v1.0.0 (see Sprint 9 in SPRINTS.md). The running version is shown in the admin console and set by `VERSION` in `app.py`.
 
-## Unreleased
+## v1.0.0 (release candidate, not tagged)
+
+**Upgrading.** Download a backup, then deploy. New tables are added on the first visit and nothing needs converting. Checked by creating a site with the Sprint 8 code and opening it with this version, on SQLite and Postgres: sign-ins and sign-offs were kept, every export of an approved revision was byte for byte the same, and a Sprint 8 backup restored. Going back to older code after saving photos or combined source lines isn't supported; restore the backup instead.
+
+**To release:** set `VERSION` to `1.0.0`, remove "release candidate" here, merge, then tag that commit `v1.0.0`.
+
+### Added in Sprint 9
+- Email invitations, self-service password reset and training reminders through any SMTP account. Optional.
+- Due dates, overdue status in training records and the CSV file. The CSV has two new columns at the end.
+- Photos on steps, in the page, PDF, handbook, video and offline package.
+- What changed between revisions, for reviewers and for staff who signed an earlier one.
+- Search and filters in the procedure register.
+- Correct a saved transcript; attach several transcript lines to one step.
+- Recordings are recognized by content, and damaged ones get a clear message.
+- In-app help uses the customer's portal name.
+
+### Earlier
 - Recordings up to 50 MiB on hosted sites, uploaded straight to a private S3-compatible bucket. Optional.
 - Jobs: choose which procedures apply to whom. Existing workspaces are unchanged until a job is added.
 - Whole-handbook PDF with contents, for everyone, one job or yourself.

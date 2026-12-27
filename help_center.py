@@ -1,6 +1,7 @@
 """In-app help. docs/*.md is the single source, shown both here and on GitHub."""
 import re
 from functools import lru_cache
+from html import escape
 from pathlib import Path
 
 import markdown
@@ -22,10 +23,16 @@ TOPICS = [
 HELP_FOR = {'index': 'getting-started', 'training': 'staff-guide', 'procedure': 'staff-guide', 'account': 'staff-guide',
             'edit_revision': 'writing-procedures', 'recordings': 'recordings-and-ai', 'recording_transcript': 'recordings-and-ai',
             'source_draft': 'recordings-and-ai', 'training_records': 'writing-procedures', 'admin': 'admin-guide', 'people': 'admin-guide',
-            'branding': 'admin-guide', 'ai_settings': 'recordings-and-ai', 'jobs': 'admin-guide', 'storage_page': 'deployment', 'backup_page': 'backup-and-restore'}
+            'branding': 'admin-guide', 'ai_settings': 'recordings-and-ai', 'jobs': 'admin-guide', 'storage_page': 'deployment', 'backup_page': 'backup-and-restore',
+            'mail_settings': 'deployment'}
+
+
+def topic_html(slug, portal):
+    """The guide under the customer's own portal name, so a white-label site doesn't show ours."""
+    return rendered(slug).replace('Training Studio', escape(portal))
 
 
 @lru_cache(maxsize=None)
-def topic_html(slug):
+def rendered(slug):
     html = markdown.markdown((DOCS / f'{slug}.md').read_text(encoding='utf-8'), extensions=['tables', 'fenced_code', 'toc', 'sane_lists', 'def_list'])
     return re.sub(r'href="([a-z-]+)\.md(#[^"]*)?"', lambda m: f'href="/help/{m[1]}{m[2] or ""}"', html)

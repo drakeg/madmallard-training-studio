@@ -2,9 +2,9 @@
 
 ## What's in a backup
 
-One ZIP file with procedures and all revisions, approvals, people, jobs, training records, branding, transcripts and AI choices. Recordings and rendered videos are included if you tick the box.
+One ZIP file with procedures and all revisions, approvals, people, jobs, training records, due dates, branding, transcripts and AI choices. Recordings, rendered videos and step photos are included if you tick the box.
 
-Left out on purpose: AI keys, signed-in sessions and the login lockout list. Enter AI keys again after a restore.
+Left out on purpose: AI keys, email settings, password links, signed-in sessions and the login lockout list. AI keys and email settings already on the site stay as they are. On a new site, enter them again. Links sent before a restore stop working, so send those invitations again.
 
 The file holds names, email addresses and password hashes. Store it somewhere private.
 
@@ -14,7 +14,7 @@ If you use [recording storage](deployment.md#recording-storage), a backup with r
 
 Go to **Backup** and press **Download backup**. Do it weekly in season and before every upgrade.
 
-On a hosted Vercel site, downloads are limited to about 4 MB, so leave recordings and videos out. Without them, the restored library keeps each transcript but not its audio. If even that is too large, use your database provider's own backups. Neon offers point-in-time restore.
+On a hosted Vercel site, downloads are limited to about 4 MB, so leave recordings, videos and photos out. Without them, the restored library keeps each transcript but not its audio, and procedures lose their step photos. If even that is too large, use your database provider's own backups. Neon offers point-in-time restore.
 
 ## Restore
 

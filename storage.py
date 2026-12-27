@@ -63,13 +63,14 @@ def sign(method, key='', expires=300, headers=None, query=None, now=None):
     return f'{url.scheme}://{url.netloc}{path}?{encoded}&X-Amz-Signature={digest.hex()}'
 
 
-def call(method, key='', body=None, headers=None, query=None, limit=1024 * 1024):
-    """One request from the server. Returns (headers, body)."""
+def call(method, key='', body=None, headers=None, query=None, limit=1024 * 1024, partial=False):
+    """One request from the server. Returns (headers, body). `partial` allows stopping at `limit`."""
     req = urllib.request.Request(sign(method, key, headers=headers, query=query), data=body, method=method,
                                  headers={'Content-Type': 'application/octet-stream', **(headers or {})} if body is not None else headers or {})
     try:
         with urllib.request.urlopen(req, timeout=TIMEOUT) as response:
             data = response.read(limit + 1)
+            if partial: return response.headers, data[:limit]
             if len(data) > limit: raise StorageError('The stored file is larger than expected.')
             return response.headers, data
     except urllib.error.HTTPError as exc:
@@ -92,6 +93,7 @@ def size(key):
 
 
 def get(key, limit): return call('GET', key, limit=limit)[1]
+def head(key, length): return call('GET', key, headers={'range': f'bytes=0-{length - 1}'}, limit=length, partial=True)[1]
 def put(key, data): call('PUT', key, body=data)
 
 

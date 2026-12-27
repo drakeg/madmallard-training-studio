@@ -6,6 +6,10 @@
 
 **"Too many failed sign-ins."** Wait 15 minutes. People sharing one internet connection share the limit of five attempts.
 
+**"This link no longer works."** It expired, was used already, or a newer one was sent. Look for the latest message, or ask for a new link.
+
+**The email never arrives.** Look in the spam folder. For privacy, the site doesn't say whether an address has an account, so check the spelling. An admin can send a test under Email.
+
 **You're suddenly signed out.** Your role or password was changed, someone restored a backup, or you pressed Sign out everywhere. Sign in again.
 
 **The site shows the setup page again and your data is gone.** On Vercel, this means no database is connected, so storage was temporary. An admin should connect Neon and redeploy.
@@ -22,7 +26,23 @@
 
 **"Your session expired or this page was open too long."** Copy anything you typed, go back, reload the page and try again.
 
+**"That photo could not be read."** Use a JPEG, PNG or WebP picture. On an iPhone, choosing the photo from your library normally converts it; files saved as HEIC don't work.
+
+**Saving a correction with several photos fails on a hosted site.** Everything saved at once must fit in about 4 MB. Browsers shrink photos first, so this is rare. Save with a few photos, then correct it again to add the rest.
+
+## Email
+
+**"The mail server rejected the user name or password."** Gmail and many others need an app password instead of your normal one.
+
+**"The mail server could not be reached."** Check the server name and port. Hosts such as Vercel block port 25; use 587 or 465.
+
+**Automatic reminders don't go out.** They need the background worker, a due date on the procedure, and the box ticked under Email.
+
 ## Recordings and AI
+
+**"That file isn't a recording this app can read."** The content isn't a supported audio or video format, whatever its name ends in. Export it as MP3, M4A or WAV.
+
+**"This file has no sound that can be read."** The recording is damaged, incomplete or silent video. Export or record it again.
 
 **Upload fails on a hosted site.** Without recording storage, files over about 4 MB are refused. Compress it, record a shorter clip, paste a transcript, or ask an admin to connect storage.
 

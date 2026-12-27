@@ -1,4 +1,5 @@
 """Branded training video: one captioned slide per step, encoded with FFmpeg. Runs in the worker."""
+import io
 import os
 import subprocess
 import tempfile
@@ -6,7 +7,7 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw
 
-from renderers import BOLD, REGULAR, font, logo_image, rules_by_step, wrap
+from renderers import BOLD, REGULAR, font, logo_image, rules_by_step, step_photo, wrap
 
 SIZE = (1280, 720)
 
@@ -16,7 +17,7 @@ def seconds(text):
     return max(4, min(14, round(2 + len(text.split()) / 2.2)))
 
 
-def slide(snap, label, text, warn=False, logo=None):
+def slide(snap, label, text, warn=False, logo=None, photo=None):
     color = snap['brand'][3]
     image = Image.new('RGB', SIZE, '#fff8e8' if warn else '#ffffff')
     draw = ImageDraw.Draw(image)
@@ -27,9 +28,15 @@ def slide(snap, label, text, warn=False, logo=None):
         art = logo.copy(); art.thumbnail((420, 170))
         image.paste(art, (60, 120), art); top = 330
     draw.text((60, top), label, font=font(BOLD, 30), fill='#855316' if warn else color)
+    room = 1160
+    if photo:
+        try:
+            with Image.open(io.BytesIO(photo)) as art:
+                art.thumbnail((520, 520)); image.paste(art.convert('RGB'), (1220 - art.width, 115 + (540 - art.height) // 2)); room = 600
+        except Exception: pass  # a damaged photo must not stop the video
     size = 52
     while True:  # shrink long steps until they fit above the footer
-        lines = wrap(text, font(REGULAR, size), 1160)
+        lines = wrap(text, font(REGULAR, size), room)
         if len(lines) * size * 1.35 <= 650 - top - 60 or size <= 20: break
         size -= 2
     for n, line in enumerate(lines):
@@ -45,7 +52,7 @@ def slides(snap):
         for condition, action in grouped.get(n, []):
             text = f'If {condition}: {action} Then stop here.'
             yield slide(snap, f'Before step {n+1}, check', text, warn=True), seconds(text)
-        yield slide(snap, f'Step {n+1} of {len(snap["steps"])}', step), seconds(step)
+        yield slide(snap, f'Step {n+1} of {len(snap["steps"])}', step, photo=step_photo(snap, n)), seconds(step)
     yield slide(snap, 'Done', 'Sign off this procedure in the training portal.'), 4
 
 
