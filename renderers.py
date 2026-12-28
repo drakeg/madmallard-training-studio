@@ -2,8 +2,10 @@
 
 Every renderer takes the same snapshot dict (see app.load_snapshot), so checklist, diagram, PDF, video
 and offline package always agree on steps, exceptions and brand:
-  revision, title, steps, exceptions [[step index, condition, action]], sources [cue or None] or None,
-  recording, brand (id, organization, portal, color), logo (bytes or None), approved_at (str or None)
+  revision, title, steps, exceptions [[step index, condition, action]], sources [cues] or None,
+  recording, brand (id, organization, portal, color), logo (bytes or None), approved_at (str or None),
+  photos [JPEG bytes or None] per step, or [] when there are none
+Each entry in `sources` is a list of cues, empty for a step without one.
 """
 import hashlib
 import io
@@ -38,6 +40,12 @@ def cue_label(cue):
     return cue[0] if cue[0] == cue[1] else f'{cue[0]} - {cue[1]}'
 
 
+def source_label(cues): return '; '.join(cue_label(cue) for cue in cues)
+
+
+def step_photo(snap, n): return snap['photos'][n] if n < len(snap['photos']) else None
+
+
 def rules_by_step(snap):
     grouped = {}
     for step, condition, action in snap['exceptions']:
@@ -55,7 +63,7 @@ def checklist_text(snap):
         for step, condition, action in snap['exceptions']:
             body += f'\nStep {step+1}: If {condition}, then {action}'
     if snap['sources']:
-        body += f'\n\nSource recording {snap["recording"]}\n' + '\n'.join(f'Step {n}: {cue_label(cue)}' for n, cue in enumerate(snap['sources'], 1) if cue)
+        body += f'\n\nSource recording {snap["recording"]}\n' + '\n'.join(f'Step {n}: {source_label(cues)}' for n, cues in enumerate(snap['sources'], 1) if cues)
     return body
 
 
@@ -213,6 +221,16 @@ def logo_flowable(logo, width, height):
     return PdfImage(buffer, image.width * scale, image.height * scale, hAlign='LEFT')
 
 
+def photo_flowable(data, width, height):
+    """Step photo scaled to fit, or None. The stored JPEG is embedded as it is."""
+    if not data: return None
+    try:
+        with Image.open(io.BytesIO(data)) as image: image.load(); w, h = image.size
+    except Exception: return None  # a damaged photo must not block the printout
+    scale = min(width / w, height / h)
+    return PdfImage(io.BytesIO(data), w * scale, h * scale, hAlign='LEFT')
+
+
 def approval_line(snap):
     return f'Revision {snap["revision"]}' + (f' · Approved {snap["approved_at"][:10]}' if snap['approved_at'] else '')
 
@@ -230,7 +248,9 @@ def pdf_steps(snap, style):
             block += [box, Spacer(1, 6)]
         cell = [para(step, body)]
         if n < len(sources) and sources[n]:
-            cell.append(para(f'Source: recording {snap["recording"]}, {cue_label(sources[n])}', small))
+            cell.append(para(f'Source: recording {snap["recording"]}, {source_label(sources[n])}', small))
+        picture = photo_flowable(step_photo(snap, n), 3.6 * inch, 2.6 * inch)
+        if picture: cell += [Spacer(1, 6), picture]
         row = Table([[CheckBox(accent), Paragraph(f'<font name="Studio-Bold">{n+1}</font>', body), cell]], colWidths=[24, 28, 6.5 * inch - 52])
         row.setStyle(TableStyle([('VALIGN', (0, 0), (-1, -1), 'TOP'), ('LINEBELOW', (0, 0), (-1, -1), .5, HexColor('#cbd7db')), ('BOTTOMPADDING', (0, 0), (-1, -1), 8)]))
         story.append(KeepTogether(block + [row, Spacer(1, 4)]))
@@ -322,9 +342,15 @@ def package(snap, video=None):
     steps = ''
     for n, step in enumerate(snap['steps']):
         steps += ''.join(f'<li class="stop"><strong>Before step {n+1}:</strong> if {e(c)}<br>{e(a)} <strong>Then stop here.</strong></li>' for c, a in grouped.get(n, []))
-        steps += f'<li><label><input type="checkbox"> <b>{n+1}</b> <span>{e(step)}</span></label></li>'
+        steps += f'<li><label><input type="checkbox"> <b>{n+1}</b> <span>{e(step)}</span></label>'
+        if step_photo(snap, n):
+            files[f'photos/step-{n+1:02d}.jpg'] = step_photo(snap, n)
+            steps += f'<img class="photo" src="photos/step-{n+1:02d}.jpg" alt="Photo for step {n+1}">'
+        steps += '</li>'
+    # Added only when needed, so packages approved before photos existed stay byte for byte the same.
+    photo_style = '.photo{display:block;max-height:420px;margin:10px 0 0 30px;max-width:calc(100% - 30px)}' if any(snap['photos']) else ''
     files['index.html'] = f'''<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{e(snap["title"])} | {e(brand[2])}</title>
-<style>body{{font:17px/1.55 system-ui,sans-serif;color:#20323a;max-width:820px;margin:0 auto;padding:24px;border-top:6px solid {brand[3]}}}h1{{line-height:1.2}}a{{color:{brand[3]}}}ul{{list-style:none;padding:0}}li{{border-bottom:1px solid #cbd7db;padding:12px 0}}label{{display:flex;gap:12px;align-items:baseline}}.stop{{background:#fff8e8;color:#704a16;padding:12px;border:1px solid #e9d4aa}}img,video{{max-width:100%}}.logo{{max-height:72px}}small{{color:#52656d}}</style></head><body>
+<style>body{{font:17px/1.55 system-ui,sans-serif;color:#20323a;max-width:820px;margin:0 auto;padding:24px;border-top:6px solid {brand[3]}}}h1{{line-height:1.2}}a{{color:{brand[3]}}}ul{{list-style:none;padding:0}}li{{border-bottom:1px solid #cbd7db;padding:12px 0}}label{{display:flex;gap:12px;align-items:baseline}}.stop{{background:#fff8e8;color:#704a16;padding:12px;border:1px solid #e9d4aa}}img,video{{max-width:100%}}.logo{{max-height:72px}}{photo_style}small{{color:#52656d}}</style></head><body>
 {'<img class="logo" src="logo.png" alt="">' if logo else ''}<p>{e(brand[1])} — {e(brand[2])}</p><h1>{e(snap["title"])}</h1><small>Revision {snap["revision"]}</small>
 <ul>{steps}</ul>{'<h2>Video</h2><video controls src="video.mp4"></video>' if video else ''}<h2>Flow diagram</h2><img src="diagram.svg" alt="Flow diagram of the steps above">
 <p><a href="checklist.pdf">Printable checklist (PDF)</a> · <a href="checklist.txt">Plain text</a></p></body></html>'''.encode()

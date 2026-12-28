@@ -1,8 +1,12 @@
-import csv, hmac, io, json, os, re, secrets, time
+import csv, hashlib, hmac, io, json, os, re, secrets, time
 from contextlib import closing
+from datetime import date, timedelta
 from pathlib import PurePath
 import database
 import backup
+import changes
+import mailer
+import media
 import renderers
 import storage
 from drafting import cues_from_transcript
@@ -12,6 +16,7 @@ from werkzeug.exceptions import HTTPException
 from werkzeug.security import generate_password_hash, check_password_hash
 from flask import Flask, request, redirect, abort, render_template, Response, session, send_file, g
 from flask.sessions import SecureCookieSessionInterface
+VERSION = '1.0.0-rc.1'
 app = Flask(__name__)
 app.config['MAX_CONTENT_LENGTH'] = 1024 * 1024
 def database_path():
@@ -43,10 +48,10 @@ def csrf():
 ROLES = {'staff': (0, 'Staff', 'Reads approved procedures and signs them off.'),
          'editor': (1, 'Editor', 'Also records, writes and corrects procedures, and sees training records.'),
          'admin': (2, 'Admin', 'Also approves procedures and manages people, branding, AI and backups.')}
-PUBLIC = {'health', 'login', 'setup', 'static', 'brand_asset'}
-ACCESS = {**dict.fromkeys(('index', 'training', 'procedure', 'complete', 'export', 'help_index', 'help_topic', 'account', 'logout', 'handbook'), 0),
+PUBLIC = {'health', 'login', 'setup', 'static', 'brand_asset', 'forgot', 'choose_password'}
+ACCESS = {**dict.fromkeys(('index', 'training', 'procedure', 'complete', 'export', 'help_index', 'help_topic', 'account', 'logout', 'handbook', 'step_photo'), 0),
           **dict.fromkeys(('draft', 'samples', 'edit_revision', 'recordings', 'recording_download', 'recording_delete', 'recording_transcript',
-                           'upload_start', 'upload_finish', 'paste_transcript', 'source_draft', 'training_records', 'training_csv', 'request_video'), 1)}
+                           'upload_start', 'upload_finish', 'paste_transcript', 'source_draft', 'training_records', 'training_csv', 'request_video', 'remind'), 1)}
 # Every endpoint missing from PUBLIC and ACCESS is admin-only, so a new route is private by default.
 
 @app.context_processor
@@ -56,7 +61,7 @@ def page_context():
         assets = {k for (k,) in c.execute('SELECT kind FROM brand_assets WHERE brand=?',(brand[0],))}
     user = g.get('user')
     return {'csrf': csrf, 'brand': brand, 'brand_assets': assets, 'user': user, 'level': ROLES[user['role']][0] if user else -1,
-            'roles': ROLES, 'hosted': os.getenv('VERCEL') == '1', 'help_slug': HELP_FOR.get(request.endpoint), 'cue_label': renderers.cue_label}
+            'roles': ROLES, 'hosted': os.getenv('VERCEL') == '1', 'help_slug': HELP_FOR.get(request.endpoint), 'cue_label': renderers.cue_label, 'source_label': renderers.source_label}
 
 @app.before_request
 def protect():
@@ -73,6 +78,8 @@ def protect():
     allowed = bool(g.user) and ROLES[g.user['role']][0] >= ACCESS.get(request.endpoint, 2)
     if allowed and request.endpoint == 'recordings' and request.method == 'POST':
         request.max_content_length = 51 * 1024 * 1024
+    if allowed and request.endpoint == 'edit_revision' and request.method == 'POST':
+        request.max_content_length = 24 * 1024 * 1024
     if allowed and request.endpoint == 'restore' and request.method == 'POST':
         request.max_content_length = backup.MAX_UNPACKED
     if request.method == 'POST' and (not session.get('csrf') or not hmac.compare_digest(session['csrf'].encode(), request.form.get('csrf', '').encode())):
@@ -160,13 +167,13 @@ def login():
             elif not locked:
                 record_failure(c, now, keys)
         if locked:
-            return render_template("auth.html",heading='Sign in',message='Too many failed sign-ins. Try again in 15 minutes.',setup=False),429
+            return render_template("auth.html",heading='Sign in',message='Too many failed sign-ins. Try again in 15 minutes.',setup=False,mail=mail_on()),429
         if ok:
             session.clear()
             session['uid'], session['sv'] = row[0], row[2]
             return redirect('/')
-        return render_template("auth.html",heading='Sign in',message='That email and password don\'t match an active account.',setup=False),401
-    return render_template("auth.html",heading='Sign in',message='',setup=False)
+        return render_template("auth.html",heading='Sign in',message='That email and password don\'t match an active account.',setup=False,mail=mail_on()),401
+    return render_template("auth.html",heading='Sign in',message='Your password is saved. Sign in with it.' if request.args.get('saved') else '',setup=False,mail=mail_on())
 
 @app.post('/logout')
 def logout():
@@ -203,12 +210,120 @@ def revoke_sessions():
     return redirect('/login')
 ACCESS['revoke_sessions'] = 0
 
+# --- email: invitations and password links ----------------------------------------------------------------
+INVITE_HOURS, RESET_HOURS = 7 * 24, 1
+
+def mail_on():
+    with closing(db()) as c: return bool(mailer.load(c))
+
+def token_hash(token): return hashlib.sha256(token.encode()).hexdigest()
+
+def password_link(c, config, user, hours):
+    """A new single-use link. Only a hash of it is stored. The address comes from settings, never from the request."""
+    token, now = secrets.token_urlsafe(32), int(time.time())
+    c.execute('DELETE FROM password_links WHERE user_id=? OR expires_at<=?', (user, now))
+    c.execute('INSERT INTO password_links VALUES (?,?,?)', (token_hash(token), user, now + hours * 3600))
+    return f'{config["site_url"]}/password/{token}'
+
+def invitation(brand, name, link):
+    return (f'Your {brand[2]} account', f'Hello {name},\n\n{brand[1]} has set up an account for you, so you can read and sign off your training.\n\n'
+            f'Choose your password here:\n{link}\n\nThe link works once, for 7 days. If it has expired, ask your manager for a new one.')
+
+@app.route('/forgot', methods=['GET','POST'])
+def forgot():
+    with closing(db()) as c: config, brand = mailer.load(c), current_brand(c)
+    if not config: return redirect('/login')
+    error = None
+    if request.method == 'POST':
+        username, now = request.form.get('username','').strip().lower(), int(time.time())
+        keys, message = [('forgot-ip:' + client_ip(), 5), ('forgot:' + username[:80], 3)], None
+        with closing(db()) as c, c:
+            database.begin_write(c)
+            locked = login_locked(c, now, keys)
+            if not locked:
+                record_failure(c, now, keys)
+                row = c.execute('SELECT id,name FROM users WHERE username=? AND active=1', (username,)).fetchone()
+                if row:
+                    link = password_link(c, config, row[0], RESET_HOURS)
+                    message = (username, f'Reset your {brand[2]} password', f'Hello {row[1]},\n\nChoose a new password here:\n{link}\n\nThe link works once, for one hour. If you didn\'t ask for this, ignore this message; your password stays the same.')
+        if locked: error = 'Too many requests. Try again in 15 minutes.'
+        else:
+            try: mailer.send(config, brand[1], [message] if message else [])  # connects either way, so timing doesn't reveal who has an account
+            except mailer.MailError: error = 'The message could not be sent right now. Ask an admin to reset your password.'
+        if not error: return render_template('password.html', heading='Check your email', message='If that address has an account, a link to choose a new password is on its way. It works for one hour.', form=None)
+    return render_template('password.html', heading='Reset your password', message='Enter the email you sign in with and we\'ll send you a link.', form='email', error=error), 400 if error else 200
+
+@app.route('/password/<token>', methods=['GET','POST'])
+def choose_password(token):
+    error, now = None, int(time.time())
+    with closing(db()) as c, c:
+        if request.method == 'POST': database.begin_write(c)
+        row = c.execute('SELECT u.id,u.username FROM password_links l JOIN users u ON u.id=l.user_id WHERE l.token=? AND l.expires_at>? AND u.active=1', (token_hash(token), now)).fetchone()
+        if row and request.method == 'POST':
+            password = request.form.get('new_password','')
+            if not 12 <= len(password) <= 256: error = 'Use a password of 12 to 256 characters.'
+            else:
+                c.execute('UPDATE users SET password_hash=?,must_change=0,version=version+1 WHERE id=?', (generate_password_hash(password), row[0]))
+                c.execute('DELETE FROM password_links WHERE user_id=?', (row[0],))
+                c.execute('DELETE FROM login_attempts WHERE key=?', ('account:' + row[1],))
+    if row and request.method == 'POST' and not error:
+        session.clear()
+        return redirect('/login?saved=1')
+    if row: body, code = render_template('password.html', heading='Choose your password', message=f'This is for {row[1]}.', form='password', error=error), 400 if error else 200
+    else: body, code = render_template('password.html', heading='This link no longer works', message='It has expired, was already used, or was replaced by a newer one. Ask for a new link.', form=None), 404
+    response = app.make_response((body, code))
+    response.headers['Referrer-Policy'], response.headers['Cache-Control'] = 'no-referrer', 'no-store'
+    return response
+
+def site_origin():
+    return 'https://' + request.host if os.getenv('VERCEL') == '1' else request.host_url.rstrip('/')
+
+@app.route('/admin/email', methods=['GET','POST'])
+def mail_settings():
+    with closing(db()) as c: saved, brand = mailer.load(c), current_brand(c)
+    error = message = None
+    form = saved or {'host': '', 'port': 587, 'username': '', 'sender': '', 'site_url': site_origin(), 'auto': 0}
+    if request.method == 'POST':
+        action = request.form.get('action')
+        if action == 'off':
+            with closing(db()) as c, c:
+                c.execute('DELETE FROM mail_config'); c.execute('DELETE FROM password_links')
+            return redirect('/admin/email')
+        if action == 'test':
+            try: refused = mailer.send(saved, brand[1], [(g.user['username'], f'Test from {brand[2]}', f'Email from {brand[2]} works.\n\n{saved["site_url"] if saved else ""}')])
+            except mailer.MailError as exc: error = str(exc)
+            else:
+                if refused: error = f'The mail server refused {g.user["username"]}.'
+                else: message = f'Test sent to {g.user["username"]}. Check that it arrived, and look in the spam folder too.'
+        elif action == 'save':
+            text = {k: request.form.get(k,'').strip() for k in ('host', 'username', 'sender', 'site_url')}
+            form = {**text, 'site_url': text['site_url'].rstrip('/'), 'port': request.form.get('port', type=int), 'auto': int(bool(request.form.get('auto')))}
+            # A saved password is only ever sent to the server it was entered for.
+            keep = saved['password'] if saved and (saved['host'], saved['username']) == (form['host'], form['username']) else ''
+            password = request.form.get('password','').replace(' ', '') if form['host'].endswith('gmail.com') else request.form.get('password','')
+            password = password or keep
+            if not re.fullmatch(r'[A-Za-z0-9.-]{1,200}', form['host']): error = 'Enter the mail server name, such as smtp.example.com.'
+            elif not form['port'] or not 1 <= form['port'] <= 65535: error = 'Enter the port, usually 587 or 465.'
+            elif not re.fullmatch(r'[^\s@<>,;"]{1,64}@[^\s@<>,;"]{1,190}', form['sender']) or not form['sender'].isascii(): error = 'Enter the address messages come from.'
+            elif not re.fullmatch(r'https?://[^\s/?#@]{1,200}', form['site_url']): error = 'Enter this site\'s address without anything after the name, such as https://training.example.com.'
+            elif len(form['username']) > 200 or len(password) > 500 or not form['username'].isprintable() or not password.isprintable(): error = 'Check the user name and password.'
+            elif form['username'] and not password: error = 'Enter the password for this mail server.'
+            else:
+                with closing(db()) as c, c:
+                    database.begin_write(c)
+                    c.execute('DELETE FROM mail_config')
+                    c.execute('INSERT INTO mail_config VALUES (1,?,?,?,?,?,?,?)', (form['host'], form['port'], form['username'], password if form['username'] else '', form['sender'], form['site_url'], form['auto']))
+                return redirect('/admin/email?saved=1')
+    if request.args.get('saved') and not error and not message: message = 'Saved. Send yourself a test message to check it.'
+    return render_template('email.html', saved=saved, form=form, error=error, message=message), 400 if error else 200
+
 @app.route('/admin/people', methods=['GET','POST'])
 def people():
-    error = temporary = None
+    error = temporary = invite = None
+    with closing(db()) as c: config = mailer.load(c)
     if request.method == 'POST':
         action, role = request.form.get('action'), request.form.get('role','staff')
-        if role not in ROLES or action not in ('add', 'role', 'reset', 'deactivate', 'activate'): abort(400)
+        if role not in ROLES or action not in ('add', 'role', 'reset', 'invite', 'deactivate', 'activate') or (action == 'invite' and not config): abort(400)
         password = secrets.token_urlsafe(12)
         with closing(db()) as c, c:
             database.begin_write(c)
@@ -221,27 +336,47 @@ def people():
                     for (job,) in c.execute('SELECT id FROM jobs').fetchall():
                         if str(job) in request.form.getlist('job'): c.execute('INSERT INTO user_jobs VALUES (?,?)', (i, job))
                     temporary = (username, password)
+                    if config and request.form.get('invite'): invite = (username, name, password_link(c, config, i, INVITE_HOURS))
             else:
                 target = request.form.get('user','')
-                row = c.execute('SELECT id,username FROM users WHERE id=?', (int(target),)).fetchone() if target.isascii() and target.isdigit() and len(target) < 10 else None
+                row = c.execute('SELECT id,username,name,active FROM users WHERE id=?', (int(target),)).fetchone() if target.isascii() and target.isdigit() and len(target) < 10 else None
                 if not row: abort(404)
                 if row[0] == g.user['id']: error = 'You can\'t change your own access here. Use My account, or ask another admin.'
                 elif action == 'role': c.execute('UPDATE users SET role=?,version=version+1 WHERE id=?', (role, row[0]))
+                elif action == 'invite':
+                    if not row[3]: abort(400)
+                    invite = (row[1], row[2], password_link(c, config, row[0], INVITE_HOURS))
                 elif action == 'reset':
                     c.execute('UPDATE users SET password_hash=?,must_change=1,version=version+1 WHERE id=?', (generate_password_hash(password), row[0]))
                     c.execute('DELETE FROM login_attempts WHERE key=?', ('account:' + row[1],))
                     temporary = (row[1], password)
-                else: c.execute('UPDATE users SET active=?,version=version+1 WHERE id=?', (int(action == 'activate'), row[0]))
+                else:
+                    c.execute('UPDATE users SET active=?,version=version+1 WHERE id=?', (int(action == 'activate'), row[0]))
+                    c.execute('DELETE FROM password_links WHERE user_id=?', (row[0],))
+                    if action == 'activate': start_clock(c, 'user', row[0])
+        if invite:
+            with closing(db()) as c: brand = current_brand(c)
+            try: failed = mailer.send(config, brand[1], [(invite[0], *invitation(brand, *invite[1:]))]) and 'The mail server refused that address.'
+            except mailer.MailError as exc: failed = str(exc)
+            if not failed: return redirect(f'/admin/people?invited={row[0] if action == "invite" else i}')
+            error = f'The email was not sent. {failed}' + (' The account was added; use the temporary password below.' if temporary else '')
         if not error and not temporary: return redirect('/admin/people')
     with closing(db()) as c:
         rows = c.execute('SELECT id,name,username,role,active,must_change FROM users ORDER BY active DESC,lower(name)').fetchall()
+        invited = c.execute('SELECT username FROM users WHERE id=?', (request.args.get('invited', type=int),)).fetchone()
         jobs, held = c.execute('SELECT id,name FROM jobs ORDER BY lower(name)').fetchall(), job_names(c, 'user')
-    response = app.make_response(render_template('people.html', rows=rows, jobs=jobs, held=held, error=error, temporary=temporary))
+    response = app.make_response(render_template('people.html', rows=rows, jobs=jobs, held=held, error=error, temporary=temporary, mail=bool(config), invited=invited[0] if invited and not error else None))
     response.headers['Cache-Control'] = 'no-store'
     return response, 400 if error else 200
 
 # --- jobs -----------------------------------------------------------------------------------------------
 JOB_LINKS = {'user': 'user_jobs', 'procedure': 'procedure_jobs'}
+
+def start_clock(c, kind, item, job=0):
+    """Remember when a person or procedure joined a job, so nobody is overdue for something they just got."""
+    c.execute('INSERT INTO job_dates VALUES (?,?,?,?) ON CONFLICT(kind,item,job_id) DO UPDATE SET since=excluded.since', (kind, item, job, utc_now()))
+
+def utc_now(): return time.strftime('%Y-%m-%d %H:%M:%S', time.gmtime())
 
 def job_names(c, kind):
     """{user or procedure id: [job names]}; ids without a job are absent."""
@@ -250,11 +385,16 @@ def job_names(c, kind):
         grouped.setdefault(i, []).append(name)
     return grouped
 
-def assignments(c):
-    """A function telling whether a procedure applies to a person: no job means everyone, otherwise a shared job is needed."""
+def job_links(c):
+    """({person: {jobs}}, {procedure: {jobs}})"""
     held, needed = {}, {}
     for kind, target in (('user', held), ('procedure', needed)):
         for i, job in c.execute(f'SELECT {kind}_id,job_id FROM {JOB_LINKS[kind]}'): target.setdefault(i, set()).add(job)
+    return held, needed
+
+def assignments(c):
+    """A function telling whether a procedure applies to a person: no job means everyone, otherwise a shared job is needed."""
+    held, needed = job_links(c)
     return lambda user, p: p not in needed or bool(needed[p] & held.get(user, set()))
 
 @app.route('/admin/jobs', methods=['GET','POST'])
@@ -275,12 +415,18 @@ def jobs():
                     # Only rows listed on the page change, so archived procedures and inactive people keep their jobs.
                     listed, ticked = set(request.form.getlist('listed_' + kind)), set(request.form.getlist(kind))
                     known = [i for (i,) in c.execute('SELECT id FROM users' if kind == 'user' else 'SELECT DISTINCT procedure_id FROM revision_history').fetchall()]
+                    has = {i for (i,) in c.execute(f'SELECT {kind}_id FROM {table} WHERE job_id=?', (job,)).fetchall()}
                     for i in known:
-                        if str(i) not in listed: continue
-                        c.execute(f'DELETE FROM {table} WHERE {kind}_id=? AND job_id=?', (i, job))
-                        if str(i) in ticked: c.execute(f'INSERT INTO {table} VALUES (?,?)', (i, job))
+                        if str(i) not in listed or (i in has) == (str(i) in ticked): continue
+                        if i in has:
+                            c.execute(f'DELETE FROM {table} WHERE {kind}_id=? AND job_id=?', (i, job))
+                            if kind == 'procedure': start_clock(c, kind, i)  # it may now apply to everyone
+                        else:
+                            c.execute(f'INSERT INTO {table} VALUES (?,?)', (i, job))
+                            start_clock(c, kind, i, job)
             else:
-                for table in JOB_LINKS.values(): c.execute(f'DELETE FROM {table} WHERE job_id=?', (job,))
+                for (p,) in c.execute('SELECT procedure_id FROM procedure_jobs WHERE job_id=?', (job,)).fetchall(): start_clock(c, 'procedure', p)
+                for table in (*JOB_LINKS.values(), 'job_dates'): c.execute(f'DELETE FROM {table} WHERE job_id=?', (job,))
                 c.execute('DELETE FROM jobs WHERE id=?', (job,))
         return redirect('/admin/jobs' if action == 'delete' else f'/admin/jobs?saved={job}#job-{job}')
     with closing(db()) as c:
@@ -301,7 +447,15 @@ def current_revisions(c):
     """{procedure: current approved revision} for everything staff should follow."""
     return dict(c.execute(CURRENT).fetchall())
 
-def load_snapshot(c, revision, approved_only=True):
+def cue_groups(raw):
+    """Source cues per step as lists. Older revisions stored one bare cue, or null, for each step."""
+    return [[] if not entry else [entry] if isinstance(entry[0], str) else entry for entry in raw]
+
+def photo_ids(c, revision, steps):
+    row = c.execute('SELECT photos FROM revision_photos WHERE revision=?', (revision,)).fetchone()
+    return json.loads(row[0]) if row else [None] * steps
+
+def load_snapshot(c, revision, approved_only=True, photos=True):
     row = c.execute('SELECT title,steps,approved FROM revisions WHERE id=?', (revision,)).fetchone()
     if not row or (approved_only and not row[2]): return None
     source = c.execute('SELECT recording,cues FROM revision_sources WHERE revision=?', (revision,)).fetchone()
@@ -310,8 +464,14 @@ def load_snapshot(c, revision, approved_only=True):
     else: brand = current_brand(c)
     logo = c.execute("SELECT data FROM brand_assets WHERE brand=? AND kind='logo'", (brand[0],)).fetchone()
     approval = c.execute('SELECT a.approved_at,u.name FROM approvals a JOIN users u ON u.id=a.user_id WHERE a.revision=?', (revision,)).fetchone()
-    return {'revision': revision, 'title': row[0], 'steps': json.loads(row[1]), 'approved': bool(row[2]), 'exceptions': load_exceptions(c, revision),
-            'recording': source[0] if source else None, 'sources': json.loads(source[1]) if source else None, 'brand': tuple(brand),
+    steps = json.loads(row[1])
+    ids, pictures = photo_ids(c, revision, len(steps)), {}
+    for i in {i for i in ids if i}:  # a backup without media leaves photos empty; treat those as absent
+        found = c.execute('SELECT data FROM photos WHERE id=? AND length(data)>0' if photos else 'SELECT 1 FROM photos WHERE id=? AND length(data)>0', (i,)).fetchone()
+        if found: pictures[i] = bytes(found[0]) if photos else b''
+    ids = [i if i in pictures else None for i in ids]
+    return {'revision': revision, 'title': row[0], 'steps': steps, 'photo_ids': ids, 'photos': [pictures.get(i) for i in ids] if photos and pictures else [], 'approved': bool(row[2]), 'exceptions': load_exceptions(c, revision),
+            'recording': source[0] if source else None, 'sources': cue_groups(json.loads(source[1])) if source else None, 'brand': tuple(brand),
             'logo': bytes(logo[0]) if logo else None, 'approved_at': approval[0] if approval else None, 'approved_by': approval[1] if approval else None}
 
 def register(c):
@@ -332,19 +492,27 @@ def register(c):
 @app.get('/')
 def index():
     if ROLES[g.user['role']][0] == 0: return training()
+    find, state, job = request.args.get('q','').strip()[:100], request.args.get('state',''), request.args.get('job','')
     with closing(db()) as c:
         rows, audience = register(c), job_names(c, 'procedure')
+        job_rows = [name for (name,) in c.execute('SELECT name FROM jobs ORDER BY lower(name)')]
         steps = [('Set your campground name, color and logo', '/branding', current_brand(c)[0] > 1),
                  ('Write your first procedure', '#new-procedure', bool(rows)),
                  ('Approve it so staff can see it', '/help/writing-procedures', any(r['current'] for r in rows)),
                  ('Add the people you are training', '/admin/people', c.execute('SELECT COUNT(*) FROM users').fetchone()[0] > 1)] if g.user['role'] == 'admin' else []
-    return render_template("dashboard.html", rows=rows, audience=audience, guide=steps if any(not done for *_, done in steps) else [])
+    def wanted(item):
+        text = ' '.join([item['latest']['title'], *item['latest']['steps']]).casefold()
+        return (all(word in text for word in find.casefold().split()) and (not job or (job == '-' and item['id'] not in audience) or job in audience.get(item['id'], []))
+                and (state != 'pending' or not item['latest']['approved']) and (state != 'approved' or item['current']))
+    shown = [item for item in rows if wanted(item)]
+    return render_template("dashboard.html", rows=rows, shown=shown, find=find, state=state, job=job, jobs=job_rows, audience=audience, guide=steps if any(not done for *_, done in steps) else [])
 
-def insert_revision(c, title, steps, rules=(), procedure=None, parent=None, source=None):
+def insert_revision(c, title, steps, rules=(), procedure=None, parent=None, source=None, photos=()):
     revision = c.execute('INSERT INTO revisions(title,steps) VALUES (?,?) RETURNING id', (title, json.dumps(steps))).fetchone()[0]
     c.execute('INSERT INTO revision_history VALUES (?,?,?)', (revision, procedure or revision, parent))
     if rules: c.execute('INSERT INTO revision_exceptions VALUES (?,?)', (revision, json.dumps(rules)))
     if source: c.execute('INSERT INTO revision_sources VALUES (?,?,?)', (revision, *source))
+    if any(photos): c.execute('INSERT INTO revision_photos VALUES (?,?)', (revision, json.dumps(photos)))
     return revision
 
 @app.post('/draft')
@@ -390,9 +558,37 @@ def approve(i):
 def archive(p):
     with closing(db()) as c, c:
         if not c.execute('SELECT 1 FROM revision_history WHERE procedure_id=?', (p,)).fetchone(): abort(404)
-        if request.form.get('restore'): c.execute('DELETE FROM archived_procedures WHERE procedure_id=?', (p,))
+        if request.form.get('restore'):
+            c.execute('DELETE FROM archived_procedures WHERE procedure_id=?', (p,))
+            start_clock(c, 'procedure', p)
         else: c.execute('INSERT INTO archived_procedures VALUES (?) ON CONFLICT DO NOTHING', (p,))
     return redirect('/')
+
+@app.post('/procedures/<int:p>/due')
+def set_due(p):
+    raw = request.form.get('days','').strip()
+    days = int(raw) if raw.isascii() and raw.isdigit() and len(raw) < 4 else 0
+    if raw and not 1 <= days <= 365: abort(400, 'Enter a number of days from 1 to 365, or leave it empty for no due date.')
+    with closing(db()) as c, c:
+        database.begin_write(c)
+        known = [i for (i,) in c.execute('SELECT DISTINCT procedure_id FROM revision_history').fetchall()]
+        if p not in known: abort(404)
+        for i in known if request.form.get('all') else [p]:
+            if not days: c.execute('DELETE FROM training_due WHERE procedure_id=?', (i,))
+            else:  # a new or changed rule counts from today, so it can't make anyone late at once
+                c.execute('INSERT INTO training_due VALUES (?,?,?) ON CONFLICT(procedure_id) DO UPDATE SET days=excluded.days,since=excluded.since WHERE training_due.days<>excluded.days', (i, days, utc_now()))
+    return redirect(f'/procedures/{p}?due=1#due')
+
+@app.get('/revisions/<int:i>/photos/<int:n>')
+def step_photo(i, n):
+    with closing(db()) as c:
+        if ROLES[g.user['role']][0] == 0 and i not in assigned_revisions(c, g.user['id']): abort(404)
+        ids = photo_ids(c, i, 0)
+        row = c.execute('SELECT data FROM photos WHERE id=?', (ids[n - 1],)).fetchone() if 1 <= n <= len(ids) and ids[n - 1] else None
+    if not row or not len(row[0]): abort(404)
+    response = send_file(io.BytesIO(bytes(row[0])), mimetype='image/jpeg', max_age=3600)
+    response.headers['X-Content-Type-Options'], response.headers['Cache-Control'] = 'nosniff', 'private, max-age=3600'
+    return response
 
 @app.get('/procedures/<int:p>')
 def procedure(p):
@@ -404,13 +600,21 @@ def procedure(p):
         history = [i for (i,) in c.execute('SELECT revision FROM revision_history WHERE procedure_id=? ORDER BY revision DESC', (p,))]
         wanted = request.args.get('revision', type=int) if level else None
         revision = wanted if wanted in history else None if wanted else current or (history[0] if level and history else None)
-        snap = load_snapshot(c, revision, approved_only=not level) if revision else None
+        snap = load_snapshot(c, revision, approved_only=not level, photos=False) if revision else None
         if not snap: abort(404)
+        # What to compare with: editors choose, or get the version staff had before. Staff get the last version they signed.
+        approved = [i for (i,) in c.execute('SELECT r.id FROM revisions r JOIN revision_history h ON h.revision=r.id WHERE h.procedure_id=? AND r.approved=1 ORDER BY r.id DESC', (p,))]
+        signed = {i for (i,) in c.execute('SELECT revision FROM completions WHERE user_id=?', (g.user['id'],))}
+        chosen = request.args.get('compare', type=int) if level else None
+        base = chosen if chosen in history and chosen != revision else next((i for i in approved if i < revision and (level or (i in signed and revision not in signed))), None)
+        diff = changes.compare(load_snapshot(c, base, approved_only=False, photos=False), snap) if base else None
+        due = c.execute('SELECT days FROM training_due WHERE procedure_id=?', (p,)).fetchone()
+        mine = training_status(c)[1](g.user['id'], p) if revision == current and assigned else None
         done = c.execute('SELECT completed_at FROM completions WHERE user_id=? AND revision=?', (g.user['id'], revision)).fetchone()
         job = c.execute('SELECT status,error FROM video_jobs WHERE revision=?', (revision,)).fetchone()
         video = bool(c.execute('SELECT 1 FROM videos WHERE revision=?', (revision,)).fetchone())
         worker, audience = worker_seen(c), job_names(c, 'procedure').get(p, [])
-    return render_template('procedure.html', assigned=assigned, audience=audience, p=p, snap=snap, current=current, latest=history[0], rules=renderers.rules_by_step(snap), done=done[0] if done else None, job=job, video=video, worker=worker)
+    return render_template('procedure.html', diff=diff, base=base, history=history, chosen=bool(chosen), days=due[0] if due else None, mine=mine, assigned=assigned, audience=audience, p=p, snap=snap, current=current, latest=history[0], rules=renderers.rules_by_step(snap), done=done[0] if done else None, job=job, video=video, worker=worker)
 
 @app.get('/export/<int:i>/<kind>')
 def export(i,kind):
@@ -480,16 +684,35 @@ def health():
 
 # --- training and sign-off ----------------------------------------------------------------------------
 def training_status(c):
-    """Current procedures and each person's status: 'done', 'outdated' (signed an older revision) or 'todo'."""
+    """Current procedures, and a function giving a person's (state, signed at, due date, late) for one of them.
+
+    States are 'done', 'outdated' (signed an older revision) and 'todo'.
+    """
     current = current_revisions(c)
     titles = dict(c.execute('SELECT id,title FROM revisions').fetchall())
     owner = dict(c.execute('SELECT revision,procedure_id FROM revision_history').fetchall())
     signed = {}
     for user, revision, when in c.execute('SELECT user_id,revision,completed_at FROM completions'):
         signed.setdefault((user, owner.get(revision)), {})[revision] = when
+    rules = {p: (days, since) for p, days, since in c.execute('SELECT procedure_id,days,since FROM training_due')}
+    approved = dict(c.execute('SELECT revision,approved_at FROM approvals').fetchall())
+    created = dict(c.execute('SELECT id,created_at FROM users').fetchall())
+    dates = {(kind, item, job): since for kind, item, job, since in c.execute('SELECT kind,item,job_id,since FROM job_dates')}
+    held, needed = job_links(c)
+    today = time.strftime('%Y-%m-%d', time.gmtime(time.time() - 12 * 3600))  # late only once the day is over everywhere
+    def due(user, p):
+        """Days count from the latest of: rule set, revision approved, person added or reactivated, job assigned."""
+        if p not in rules: return None
+        days, since = rules[p]
+        starts = [since, created.get(user), approved.get(current[p]), dates.get(('user', user, 0)), dates.get(('procedure', p, 0))]
+        shared = needed.get(p, set()) & held.get(user, set())
+        if shared: starts.append(min(max(dates.get(('user', user, j), ''), dates.get(('procedure', p, j), '')) for j in shared))
+        return (date.fromisoformat(max(filter(None, starts))[:10]) + timedelta(days=days)).isoformat()
     def status(user, p):
         seen = signed.get((user, p), {})
-        return ('done', seen[current[p]]) if current[p] in seen else ('outdated', max(seen.values())) if seen else ('todo', None)
+        if current[p] in seen: return 'done', seen[current[p]], None, False
+        when = due(user, p)
+        return ('outdated', max(seen.values())) + (when, bool(when) and when < today) if seen else ('todo', None, when, bool(when) and when < today)
     return sorted(((p, r, titles[r]) for p, r in current.items()), key=lambda row: row[2].casefold()), status
 
 def assigned_revisions(c, user):
@@ -501,7 +724,7 @@ def training():
     with closing(db()) as c:
         (procedures, status), applies = training_status(c), assignments(c)
     rows = [(p, r, title, *status(g.user['id'], p)) for p, r, title in procedures if applies(g.user['id'], p)]
-    return render_template('training.html', rows=sorted(rows, key=lambda row: row[3] == 'done'), done=sum(row[3] == 'done' for row in rows))
+    return render_template('training.html', rows=sorted(rows, key=lambda row: (row[3] == 'done', row[5] or '9999')), done=sum(row[3] == 'done' for row in rows))
 
 @app.post('/training/<int:i>/complete')
 def complete(i):
@@ -516,12 +739,53 @@ def training_matrix():
         (procedures, status), applies = training_status(c), assignments(c)
         held = job_names(c, 'user')
         users = c.execute('SELECT id,name,username,role FROM users WHERE active=1 ORDER BY lower(name)').fetchall()
-    return procedures, [(name, username, role, [status(i, p) if applies(i, p) else ('na', None) for p, _, _ in procedures], held.get(i, [])) for i, name, username, role in users]
+    return procedures, [(name, username, role, [status(i, p) if applies(i, p) else ('na', None, None, False) for p, _, _ in procedures], held.get(i, [])) for i, name, username, role in users]
 
 @app.get('/training/records')
 def training_records():
     procedures, rows = training_matrix()
-    return render_template('records.html', procedures=procedures, rows=rows)
+    late = sum(any(state[3] for state in row[3]) for row in rows)
+    counts = [request.args.get(k, type=int) for k in ('sent', 'recent', 'refused')] if 'sent' in request.args else None
+    return render_template('records.html', procedures=procedures, rows=rows, late=late, mail=mail_on(), counts=counts)
+
+def send_reminders(auto=False):
+    """Email everyone with unfinished training. Returns (sent, reminded recently, refused).
+
+    Automatic runs only cover what is late or due within two days, at most every three days for each person.
+    The button covers everything unfinished, at most once a day for each person.
+    """
+    now, soon = int(time.time()), time.strftime('%Y-%m-%d', time.gmtime(time.time() + 2 * 86400))
+    with closing(db()) as c:
+        config, brand = mailer.load(c), current_brand(c)
+        if auto and not (config and config['auto']): return 0, 0, 0
+        (procedures, status), applies = training_status(c), assignments(c)
+        people = c.execute('SELECT id,name,username FROM users WHERE active=1').fetchall()
+    if not config: raise mailer.MailError('Email is not set up.')
+    messages, recent = {}, 0
+    for i, name, address in people:
+        items = [(due, late, state, title) for p, _, title in procedures if applies(i, p) for state, _, due, late in [status(i, p)] if state != 'done']
+        if auto: items = [item for item in items if item[0] and item[0] <= soon]
+        if not items: continue
+        with closing(db()) as c, c:  # claim first, so the button and the worker can't both write to someone
+            gap = 3 * 86400 if auto else 20 * 3600
+            if not c.execute('INSERT INTO reminder_log VALUES (?,?) ON CONFLICT(user_id) DO UPDATE SET sent_at=excluded.sent_at WHERE reminder_log.sent_at<=? RETURNING user_id', (i, now, now - gap)).fetchone():
+                recent += 1; continue
+        lines = [f'- {title}' + (' (changed since you signed it off)' if state == 'outdated' else '') + (f': overdue since {due}' if late else f': due {due}' if due else '')
+                 for due, late, state, title in sorted(items, key=lambda item: (item[0] or '9999', item[3].casefold()))]
+        messages[i] = (address, f'Training to finish at {brand[1]}', f'Hello {name},\n\nThese procedures still need your sign-off:\n\n' + '\n'.join(lines) + f'\n\nRead them here:\n{config["site_url"]}/training')
+    if not messages: return 0, recent, 0
+    try: refused = mailer.send(config, brand[1], list(messages.values()))
+    except mailer.MailError:
+        with closing(db()) as c, c:
+            for i in messages: c.execute('DELETE FROM reminder_log WHERE user_id=?', (i,))
+        raise
+    return len(messages) - len(refused), recent, len(refused)
+
+@app.post('/training/remind')
+def remind():
+    try: sent, recent, refused = send_reminders()
+    except mailer.MailError as exc: abort(409, f'{exc} No reminders were sent.')
+    return redirect(f'/training/records?sent={sent}&recent={recent}&refused={refused}')
 
 @app.get('/training/records.csv')
 def training_csv():
@@ -529,11 +793,11 @@ def training_csv():
     def cell(v): return "'" + v if v[:1] in ('=', '+', '-', '@', '\t', '\r') else v  # stop spreadsheets running formulas
     out = io.StringIO()
     writer = csv.writer(out)
-    writer.writerow(['Name', 'Email', 'Role', 'Jobs', 'Procedure', 'Current revision', 'Status', 'Signed off (UTC)'])
+    writer.writerow(['Name', 'Email', 'Role', 'Jobs', 'Procedure', 'Current revision', 'Status', 'Signed off (UTC)', 'Due', 'Overdue'])
     for name, username, role, states, held in rows:
-        for (_, revision, title), (state, when) in zip(procedures, states):
+        for (_, revision, title), (state, when, due, late) in zip(procedures, states):
             if state == 'na': continue
-            writer.writerow([cell(name), cell(username), ROLES[role][1], cell(', '.join(held)), cell(title), revision, {'done': 'Complete', 'outdated': 'Needs review of new revision', 'todo': 'Not started'}[state], when or ''])
+            writer.writerow([cell(name), cell(username), ROLES[role][1], cell(', '.join(held)), cell(title), revision, {'done': 'Complete', 'outdated': 'Needs review of new revision', 'todo': 'Not started'}[state], when or '', due or '', 'Yes' if late else ''])
     return Response(out.getvalue(), mimetype='text/csv', headers={'Content-Disposition': 'attachment; filename=training-records.csv'})
 
 # --- recordings and transcripts -----------------------------------------------------------------------
@@ -543,13 +807,15 @@ MAX_LIBRARY = 500 * 1024 * 1024
 MEDIA_SIZE = 'SELECT r.id,COALESCE(o.size,length(r.media)) AS size FROM recordings r LEFT JOIN recording_objects o ON o.recording=r.id'
 
 def library_size(c):
-    return int(c.execute(f'SELECT COALESCE(SUM(size),0) FROM ({MEDIA_SIZE}) sizes').fetchone()[0])
+    return sum(int(c.execute(sql).fetchone()[0]) for sql in (f'SELECT COALESCE(SUM(size),0) FROM ({MEDIA_SIZE}) sizes', 'SELECT COALESCE(SUM(length(data)),0) FROM photos'))
 
 def recording_name(value):
     name = PurePath(value.replace(chr(92), '/')).name
     if not 1<=len(name)<=200 or any(ord(ch)<32 or ord(ch)==127 for ch in name): abort(400, 'Rename the file: its name is too long or has unusual characters.')
     if PurePath(name).suffix.lower() not in {'.wav','.mp3','.m4a','.mp4','.webm','.ogg','.flac'}: abort(415,'Use a WAV, MP3, M4A, MP4, WebM, OGG or FLAC file.')
     return name
+
+NOT_MEDIA = 'That file isn\'t a recording this app can read, whatever its name says. Export it as MP3, M4A or WAV and try again. Nothing was added.'
 
 def stored_object(c, i):
     """(key, size) for a recording in object storage, else None."""
@@ -594,6 +860,10 @@ def upload_finish():
         row = c.execute('SELECT name,size FROM pending_uploads WHERE key=? AND user_id=?', (key, g.user['id'])).fetchone()
     if not row: abort(404, 'That upload has expired. Choose the file again.')
     if storage.size(key) != row[1]: abort(422, 'The upload did not complete. Choose the file again.')
+    if not media.recording_type(storage.head(key, media.HEAD)):
+        storage.delete(key)
+        with closing(db()) as c, c: c.execute('DELETE FROM pending_uploads WHERE key=?', (key,))
+        abort(415, NOT_MEDIA)
     with closing(db()) as c, c:
         if c.execute('DELETE FROM pending_uploads WHERE key=? RETURNING key', (key,)).fetchone():
             i = c.execute('INSERT INTO recordings(name,media) VALUES (?,?) RETURNING id', (row[0], b'')).fetchone()[0]
@@ -614,6 +884,7 @@ def recordings():
         data = upload.stream.read(MAX_RECORDING+1)
         if not data: abort(400,'That file is empty.')
         if len(data)>MAX_RECORDING: abort(413,'Recordings can be up to 50 MiB each.')
+        if not media.recording_type(data[:media.HEAD]): abort(415,NOT_MEDIA)
         with closing(db()) as c, c:
             database.begin_write(c)
             if library_size(c)+len(data)>MAX_LIBRARY: abort(413,'The library is full (500 MiB). Delete recordings you no longer need.')
@@ -721,6 +992,11 @@ def recording_transcript(i):
         row=c.execute('SELECT name FROM recordings WHERE id=?',(i,)).fetchone()
         saved=c.execute('SELECT body FROM transcripts WHERE recording=?',(i,)).fetchone()
     if not row: abort(404)
+    if request.method=='POST' and saved:
+        if 'transcript' not in request.form: return redirect(request.path)
+        body=transcript_text()
+        with closing(db()) as c, c: c.execute('UPDATE transcripts SET body=? WHERE recording=?',(body,i))
+        return redirect(request.path+'?saved=1')
     if request.method=='POST' and not saved:
         with closing(db()) as c, c:
             if 'transcript' in request.form:
@@ -754,16 +1030,21 @@ def source_draft(i):
             error=str(exc)
     elif request.method=='POST':
         title=request.form.get('title','').strip()
-        selections=request.form.getlist('cue')
+        joined=list(dict.fromkeys(request.form.getlist('join')))
+        selections=[n for n in request.form.getlist('cue') if n not in joined]
         if not 1<=len(title)<=120 or not 1<=len(selections)<=MAX_STEPS or len(set(selections))!=len(selections): abort(400,f'Give the procedure a title and tick between 1 and {MAX_STEPS} lines to include.')
-        steps=[]; sources=[]
+        steps=[]; sources=[]; order=[]
         for selection in selections:
             if not selection.isascii() or not selection.isdigit() or len(selection)>6: abort(400)
             n=int(selection)
             if str(n)!=selection or not 0<=n<len(cues): abort(400)
             step=request.form.get('step_'+selection,'').strip()
             if not 1<=len(step)<=500: abort(400)
-            steps.append(step); sources.append(cues[n])
+            steps.append(step); sources.append([cues[n]]); order.append(n)
+        for raw in joined:  # an extra line belongs to the last step above it
+            above=[k for k in order if k<int(raw)] if raw.isascii() and raw.isdigit() and len(raw)<7 and int(raw)<len(cues) else []
+            if not above: abort(400,'“Part of the step above” needs a ticked step above it.')
+            sources[order.index(max(above))].append(cues[int(raw)])
         with closing(db()) as c,c:
             revision=insert_revision(c,title,steps,source=(i,json.dumps(sources)))
         return redirect(f'/procedures/{revision}')
@@ -772,6 +1053,13 @@ def source_draft(i):
 
 @app.route('/revisions/<int:i>/edit', methods=['GET','POST'])
 def edit_revision(i):
+    uploads={}
+    if request.method=='POST':
+        for field,upload in request.files.items():
+            if not field.startswith('photo_') or not upload.filename: continue
+            if len(uploads)==MAX_STEPS: abort(400)
+            try: uploads[field[6:]]=media.photo(upload.stream.read())
+            except ValueError as exc: abort(415,str(exc))
     with closing(db()) as c,c:
         if request.method=='POST': database.begin_write(c)
         row=c.execute('SELECT r.title,r.steps,h.procedure_id FROM revisions r JOIN revision_history h ON h.revision=r.id WHERE r.id=?',(i,)).fetchone()
@@ -779,7 +1067,8 @@ def edit_revision(i):
         title,raw,procedure=row
         steps=json.loads(raw)
         source=c.execute('SELECT recording,cues FROM revision_sources WHERE revision=?',(i,)).fetchone()
-        cues=json.loads(source[1]) if source else None
+        cues=cue_groups(json.loads(source[1])) if source else None
+        photos=photo_ids(c,i,len(steps))
         exceptions=load_exceptions(c,i)
         latest=c.execute('SELECT MAX(revision) FROM revision_history WHERE procedure_id=?',(procedure,)).fetchone()[0]
         if latest!=i: abort(409,'A newer revision exists. Return to the procedure register and correct that one.')
@@ -797,10 +1086,13 @@ def edit_revision(i):
             try:
                 rules=parse_exceptions(request.form,keys) if 'exceptions_present' in request.form else [[keys.index(str(n)),q,a] for n,q,a in exceptions if str(n) in keys]
             except ValueError as exc: abort(400,str(exc))
-            moved=[cues[int(k)] if k in old else None for k in keys] if source else None
-            insert_revision(c,new_title,new_steps,rules,procedure,i,(source[0],json.dumps(moved)) if source and any(moved) else None)
+            moved=[cues[int(k)] if k in old else [] for k in keys] if source else None
+            if uploads and library_size(c)+sum(map(len,uploads.values()))>MAX_LIBRARY: abort(413,'The library is full (500 MiB). Delete recordings you no longer need.')
+            pictures=[c.execute('INSERT INTO photos(data) VALUES (?) RETURNING id',(uploads[k],)).fetchone()[0] if k in uploads
+                      else photos[int(k)] if k in old and not request.form.get('remove_photo_'+k) else None for k in keys]
+            insert_revision(c,new_title,new_steps,rules,procedure,i,(source[0],json.dumps(moved)) if source and any(moved) else None,pictures)
             return redirect(f'/procedures/{procedure}?revision={c.execute("SELECT MAX(revision) FROM revision_history WHERE procedure_id=?",(procedure,)).fetchone()[0]}')
-    return render_template("edit_revision.html",i=i,p=procedure,title=title,steps=steps,cues=cues,rules=exceptions+[None]*(3-len(exceptions)),max_steps=MAX_STEPS)
+    return render_template("edit_revision.html",i=i,p=procedure,title=title,steps=steps,cues=cues,photos=photos,rules=exceptions+[None]*(3-len(exceptions)),max_steps=MAX_STEPS)
 
 
 # The deployment operator controls the network destination, not browser input.
@@ -896,7 +1188,7 @@ def admin():
         facts.append(('Background worker','Running' if worker_seen(c) else 'Not running'))
         jobs=count('SELECT COUNT(*) FROM jobs')
         people=count('SELECT COUNT(*) FROM users WHERE active=1')
-    return render_template('admin.html',model=(PROVIDERS[config['provider']][0]+' · '+config['model']) if config else 'Off',facts=facts,people=people,jobs=jobs,storage_state=storage_state())
+    return render_template('admin.html',model=(PROVIDERS[config['provider']][0]+' · '+config['model']) if config else 'Off',facts=facts,people=people,jobs=jobs,storage_state=storage_state(),mail=mail_on(),version=VERSION)
 
 def storage_state():
     missing=storage.missing()
@@ -904,8 +1196,7 @@ def storage_state():
 
 @app.route('/admin/storage', methods=['GET','POST'])
 def storage_page():
-    origin=request.host_url.rstrip('/')
-    if os.getenv('VERCEL')=='1': origin='https://'+request.host
+    origin=site_origin()
     results=storage.check(origin) if request.method=='POST' and storage.configured() else None
     return render_template('storage.html',state=storage_state(),missing=storage.missing(),results=results,rules=json.dumps(storage.cors_rules(origin),indent=2),bucket=storage.bucket())
 
@@ -945,4 +1236,5 @@ def help_topic(slug):
     level=ROLES[g.user['role']][0]
     topics=[t for t in TOPICS if t[2]<=level]
     if slug not in {t[0] for t in topics}: abort(404)
-    return render_template('help.html',topics=topics,slug=slug,body=topic_html(slug))
+    with closing(db()) as c: brand=current_brand(c)
+    return render_template('help.html',topics=topics,slug=slug,body=topic_html(slug,brand[2]))

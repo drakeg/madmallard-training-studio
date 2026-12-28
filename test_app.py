@@ -6,10 +6,25 @@ from contextlib import closing
 from unittest.mock import patch
 from pathlib import Path
 import app
+import changes
 import database
+import mailer
+import media
 import renderers
 import storage
 import worker
+AUDIO=b'fLaC-stand-in'  # recognized as a recording; nothing in the tests plays it
+class FakeMail:
+    """Stands in for a signed-in SMTP connection."""
+    def __init__(self): self.sent=[]; self.connections=0; self.down=False
+    def connect(self,config):
+        self.connections+=1
+        if self.down: raise OSError('down')
+        return self
+    def send_message(self,message):
+        if message['To'].startswith('bad@'): raise mailer.smtplib.SMTPRecipientsRefused({})
+        self.sent.append(message)
+    def quit(self): pass
 class FakeStorage:
     """A tiny S3 stand-in. It does not check signatures; test_signed_links covers those."""
     @staticmethod
@@ -31,6 +46,7 @@ class FakeStorage:
                     return self.reply(200)
                 if self.command=='DELETE': fake.objects.pop(key,None); return self.reply(204)
                 found=fake.cors if cors else fake.objects.get(key)
+                if found is not None and self.headers.get('Range'): return self.reply(206,found[:int(self.headers['Range'].split('-')[1])+1])
                 self.reply(404) if found is None else self.reply(200,found)
             do_GET=do_HEAD=do_PUT=do_DELETE=handle_any
         self.server=ThreadingHTTPServer(('127.0.0.1',0),Handler); threading.Thread(target=self.server.serve_forever,daemon=True).start()
@@ -91,17 +107,17 @@ class Workflow(unittest.TestCase):
             self.assertEqual(self.client.post('/logout',data={'csrf':token}).status_code,302)
             self.assertEqual(self.client.get('/').status_code,302)
     def test_recordings(self):
-        self.assertEqual(self.post('/recordings',{'recording':(io.BytesIO(b'example'),'../sample.wav')}).status_code,302)
+        self.assertEqual(self.post('/recordings',{'recording':(io.BytesIO(AUDIO),'../sample.wav')}).status_code,302)
         self.assertIn(b'sample.wav',self.client.get('/recordings').data)
         response=self.client.get('/recordings/1')
-        self.assertEqual(response.data,b'example')
+        self.assertEqual(response.data,AUDIO)
         self.assertIn('attachment',response.headers['Content-Disposition'])
         self.assertEqual(self.post('/recordings',{'recording':(io.BytesIO(b'bad'),'bad.html')}).status_code,415)
         self.assertEqual(self.post('/recordings',{'recording':(io.BytesIO(b''),'empty.wav')}).status_code,400)
         with patch.object(app,'MAX_RECORDING',2):
             self.assertEqual(self.post('/recordings',{'recording':(io.BytesIO(b'abc'),'large.wav')}).status_code,413)
         with patch.object(app,'MAX_LIBRARY',7):
-            self.assertEqual(self.post('/recordings',{'recording':(io.BytesIO(b'a'),'extra.wav')}).status_code,413)
+            self.assertEqual(self.post('/recordings',{'recording':(io.BytesIO(AUDIO),'extra.wav')}).status_code,413)
         with patch.dict('os.environ',{'VERCEL':'1'}):
             self.assertEqual(self.client.get('/recordings').status_code,200)
         self.client=app.app.test_client()
@@ -156,7 +172,7 @@ class Workflow(unittest.TestCase):
         with patch.dict(app.BRAND_ASSET_LIMITS,{'logo':4}):
             self.assertEqual(self.client.post('/branding',data={**base,'csrf':'test-token','logo':(io.BytesIO(png),'logo.png')}).status_code,413)
     def test_recording_delete(self):
-        self.post('/recordings',{'recording':(io.BytesIO(b'example'),'sample.wav')})
+        self.post('/recordings',{'recording':(io.BytesIO(AUDIO),'sample.wav')})
         self.post('/recordings/1/transcript')
         self.assertEqual(self.post('/recordings/1/delete').status_code,302)
         self.assertEqual(self.client.get('/recordings/1').status_code,404)
@@ -182,7 +198,7 @@ class Workflow(unittest.TestCase):
         self.client=app.app.test_client()
         self.assertEqual(self.client.get('/branding').status_code,302)
     def test_transcription(self):
-        self.post('/recordings',{'recording':(io.BytesIO(b'example'),'sample.wav')})
+        self.post('/recordings',{'recording':(io.BytesIO(AUDIO),'sample.wav')})
         self.assertEqual(self.post('/recordings/1/transcript').status_code,302)
         self.assertIn(b'Queued',self.client.get('/recordings/1/transcript').data)
         self.post('/recordings/1/transcript')
@@ -192,7 +208,7 @@ class Workflow(unittest.TestCase):
         with patch.dict('os.environ',{'VERCEL':'1'}):
             self.assertEqual(self.client.get('/recordings/1/transcript').status_code,200)
     def test_transcription_retry_and_expired_lease(self):
-        self.post('/recordings',{'recording':(io.BytesIO(b'example'),'sample.wav')})
+        self.post('/recordings',{'recording':(io.BytesIO(AUDIO),'sample.wav')})
         self.post('/recordings/1/transcript')
         def fail(media):
             raise ValueError('Missing model')
@@ -207,7 +223,7 @@ class Workflow(unittest.TestCase):
         self.assertTrue(worker.run_one(lambda media: 'Recovered transcript'))
         self.assertIn(b'Recovered transcript',self.client.get('/recordings/1/transcript').data)
     def test_source_draft(self):
-        self.post('/recordings',{'recording':(io.BytesIO(b'example'),'sample.wav')})
+        self.post('/recordings',{'recording':(io.BytesIO(AUDIO),'sample.wav')})
         self.assertEqual(self.client.get('/recordings/1/draft').status_code,404)
         self.post('/recordings/1/transcript')
         srt='1\n00:00:01,000 --> 00:00:03,000\nCheck booking\n\n2\n00:00:04,000 --> 00:00:06,000\nLeave packet'
@@ -239,7 +255,7 @@ class Workflow(unittest.TestCase):
         self.assertIn(b'Verify booking',self.client.get('/export/3/checklist').data)
         self.assertEqual(self.post('/revisions/3/edit',{'title':'Arrival','step':['One','Two']}).status_code,400)
     def test_source_revision_history(self):
-        self.post('/recordings',{'recording':(io.BytesIO(b'example'),'sample.wav')})
+        self.post('/recordings',{'recording':(io.BytesIO(AUDIO),'sample.wav')})
         self.post('/recordings/1/transcript')
         worker.run_one(lambda media:'1\n00:00:01,000 --> 00:00:03,000\nCheck booking')
         self.post('/recordings/1/draft',{'title':'Arrival','cue':'0','step_0':'Check booking'})
@@ -252,7 +268,7 @@ class Workflow(unittest.TestCase):
         for invalid in [{'steps':[{'cue':True,'instruction':'Bad'}]}, {'steps':[{'cue':9,'instruction':'Bad'}]}, {'steps':[{'cue':0,'instruction':'A'},{'cue':0,'instruction':'B'}]}, {'steps':[]}]:
             with self.assertRaises(ValueError): validate(invalid,1)
         self.assertEqual(validate({'steps':[{'cue':0,'instruction':' Verify booking '}]},1),{0:'Verify booking'})
-        self.post('/recordings',{'recording':(io.BytesIO(b'example'),'sample.wav')})
+        self.post('/recordings',{'recording':(io.BytesIO(AUDIO),'sample.wav')})
         self.post('/recordings/1/transcript')
         worker.run_one(lambda media:'1\n00:00:01,000 --> 00:00:03,000\nCheck booking')
         self.assertEqual(self.post('/settings/ai',{'action':'save','provider':'ollama','model':'local-model:latest'}).status_code,302)
@@ -379,7 +395,7 @@ class Workflow(unittest.TestCase):
         staff,editor,anonymous=self.member('staff'),self.member('editor'),app.app.test_client()
         for rule in app.app.url_map.iter_rules():
             if rule.endpoint in app.PUBLIC: continue
-            url=re.sub(r'<int:\w+>','1',rule.rule).replace('<kind>','pdf').replace('<slug>','staff-guide')
+            url=re.sub(r'<int:\w+>','1',rule.rule).replace('<kind>','pdf').replace('<slug>','staff-guide').replace('<token>','x')
             for method in rule.methods&{'GET','POST'}:
                 self.assertIn(anonymous.open(url,method=method).status_code,(302,403),url)
                 need=app.ACCESS.get(rule.endpoint,2)
@@ -449,7 +465,7 @@ class Workflow(unittest.TestCase):
         self.assertEqual(self.post('/revisions/1/edit',{'title':'Arrival','step_key':['1','n1','0'],'step':['Leave','New','Check'],**rules}).status_code,302)
         with closing(app.db()) as c: snap=app.load_snapshot(c,2,False)
         self.assertEqual(snap['steps'],['Leave','New','Check']); self.assertEqual(snap['exceptions'],[[0,'No packet','Make one']])
-        self.assertEqual([x and x[2] for x in snap['sources']],['Leave packet',None,'Check booking'])
+        self.assertEqual([[cue[2] for cue in x] for x in snap['sources']],[['Leave packet'],[],['Check booking']])
         self.post('/approve/2')
         for kind in ('checklist','pdf','svg','diagram','package'): self.assertEqual(self.client.get(f'/export/2/{kind}').status_code,200,kind)
         self.assertEqual(self.post('/revisions/2/edit',{'title':'A','step_key':['1'],'step':['x'],**rules,'exception_step':'0'}).status_code,400)
@@ -493,7 +509,7 @@ class Workflow(unittest.TestCase):
         self.assertIn(b'ftyp',video.render({**snap,'exceptions':[[0,'late','Call']]})[:12])
     def test_backup_restore(self):
         self.approved()
-        self.post('/recordings',{'recording':(io.BytesIO(b'audio'),'a.wav')})
+        self.post('/recordings',{'recording':(io.BytesIO(AUDIO),'a.wav')})
         self.post('/training/1/complete')
         with closing(app.db()) as c, c: c.execute("INSERT INTO ai_keys VALUES ('openai','sk-private')")
         with self.post('/admin/backup',{'media':'1'}) as response: data=response.data
@@ -510,7 +526,7 @@ class Workflow(unittest.TestCase):
         self.assertEqual(self.client.get('/').headers['Location'],'/login')
         with closing(app.db()) as c, c:
             self.assertEqual(c.execute('SELECT COUNT(*) FROM revisions').fetchone()[0],1)
-            self.assertEqual(bytes(c.execute('SELECT media FROM recordings').fetchone()[0]),b'audio')
+            self.assertEqual(bytes(c.execute('SELECT media FROM recordings').fetchone()[0]),AUDIO)
             self.assertEqual(c.execute('SELECT COUNT(*) FROM completions').fetchone()[0],1)
             self.assertEqual(app.insert_revision(c,'Next',['x']),2)
     def test_help(self):
@@ -614,7 +630,7 @@ class Workflow(unittest.TestCase):
             url=storage.sign('PUT','recordings/a b~é.wav',expires=3600,headers={'content-length':5},now=1767225600)
             self.assertTrue(url.endswith('X-Amz-Signature=088ef9b6cdf268a647d983051f1669e87427b98b27bb1d0bd8d0f94cf5e8426d'),url)
     def test_direct_upload(self):
-        def start(name='walk.m4a',size=5,client=None): return (client or self.client).post('/recordings/uploads',data={'csrf':'test-token','name':name,'size':size},headers={'Accept':'application/json'})
+        def start(name='walk.m4a',size=len(AUDIO),client=None): return (client or self.client).post('/recordings/uploads',data={'csrf':'test-token','name':name,'size':size},headers={'Accept':'application/json'})
         finish=lambda key,client=None: (client or self.client).post('/recordings/uploads/finish',data={'csrf':'test-token','key':key},headers={'Accept':'application/json'})
         self.assertEqual(start().status_code,409); self.assertIn(b'Not connected',self.client.get('/admin/storage').data)
         with FakeStorage() as fake, patch.dict('os.environ',fake.env):
@@ -628,7 +644,7 @@ class Workflow(unittest.TestCase):
             self.assertEqual(start(client=self.member('staff')).status_code,403)
             first=start().json
             self.assertEqual(finish(first['key']).status_code,422)
-            self.assertIn('content-length',first['url']); storage.urllib.request.urlopen(storage.urllib.request.Request(first['url'],data=b'audio',method='PUT')).close()
+            self.assertIn('content-length',first['url']); storage.urllib.request.urlopen(storage.urllib.request.Request(first['url'],data=AUDIO,method='PUT')).close()
             self.assertEqual(finish(first['key'],self.member('editor')).status_code,404)
             self.assertEqual(finish(first['key']).status_code,200); self.assertEqual(finish(first['key']).status_code,404)
             with patch.object(app,'MAX_LIBRARY',9): self.assertEqual(start().status_code,413)
@@ -637,7 +653,7 @@ class Workflow(unittest.TestCase):
             self.assertEqual(app.app.test_client().get('/recordings/1').headers['Location'],'/login')
             # The worker reads from storage, and a full backup carries the audio itself.
             self.post('/recordings/1/transcript'); heard=[]
-            worker.run_one(lambda media: heard.append(media) or 'Check booking'); self.assertEqual(heard,[b'audio'])
+            worker.run_one(lambda media: heard.append(media) or 'Check booking'); self.assertEqual(heard,[AUDIO])
             with self.post('/admin/backup',{'media':'1'}) as response: full=response.data
             with self.post('/admin/backup') as response: light=response.data
             # An abandoned upload is cleared a day later.
@@ -650,7 +666,7 @@ class Workflow(unittest.TestCase):
             with closing(app.db()) as c, c:
                 database.begin_write(c); app.backup.restore(c,io.BytesIO(data))
                 return bytes(c.execute('SELECT media FROM recordings').fetchone()[0]), c.execute('SELECT COUNT(*) FROM recording_objects').fetchone()[0]
-        self.assertEqual(restored(full),(b'audio',0)); self.assertEqual(restored(light),(b'',0))
+        self.assertEqual(restored(full),(AUDIO,0)); self.assertEqual(restored(light),(b'',0))
         with patch.dict('os.environ',fake.env): self.assertEqual(restored(light),(b'',1))
     def test_validation_tool(self):
         import validate
@@ -658,4 +674,222 @@ class Workflow(unittest.TestCase):
         lines=validate.TRANSCRIPT.splitlines(); self.assertEqual(validate.score(lines)[0],[])
         self.assertEqual(len(validate.score(lines)[1]),3)
         self.assertIn('range 1 to 3',validate.score(['Test the water'])[0])
+    def test_media_checks(self):
+        kind=media.recording_type
+        for head,want in ((b'RIFF\0\0\0\0WAVEfmt ','wav'),(b'OggS\0','ogg'),(b'\x1aE\xdf\xa3','webm'),(b'\0\0\0\x20ftypM4A ','mp4'),(b'ID3\x04','mp3'),(b'\0\0\xff\xfb\x90\x64','mp3'),
+                          (b'\0\0\0\x20ftypheic',None),(b'\xff\xd8\xff\xe0',None),(b'%PDF-1.7',None),(b'<!doctype html>',None),(b'RIFF\0\0\0\0WEBP',None),(b'',None)): self.assertEqual(kind(head),want,head)
+        response=self.post('/recordings',{'recording':(io.BytesIO(b'<script>'),'song.mp3')})
+        self.assertEqual(response.status_code,415); self.assertIn(b'whatever its name says',response.data)
+        with FakeStorage() as fake, patch.dict('os.environ',fake.env):
+            send=lambda url,**data: self.client.post(url,data={'csrf':'test-token',**data},headers={'Accept':'application/json'})
+            key=send('/recordings/uploads',name='x.mp3',size=8).json['key']; fake.objects[key]=b'<script>'
+            self.assertEqual(send('/recordings/uploads/finish',key=key).status_code,415); self.assertFalse(fake.objects)
+            self.assertEqual(send('/recordings/uploads/finish',key=key).status_code,404)
+        self.assertIn(b'No recordings yet',self.client.get('/recordings').data)
+    @unittest.skipUnless(shutil.which('ffmpeg'),'FFmpeg not installed')
+    def test_damaged_recording_message(self):
+        import transcription
+        model=Path(self.tmp.name)/'model.bin'; model.write_bytes(b'x')
+        with patch.dict('os.environ',{'WHISPER_MODEL':str(model)}), self.assertRaisesRegex(ValueError,'no sound'): transcription.transcribe(AUDIO)
+    def jpeg(self,color='red',size=(2000,1000)):
+        from PIL import Image
+        image=Image.new('RGB',size,color); exif=Image.Exif(); exif[0x0112]=6; exif[0x010F]='SecretCamera'
+        out=io.BytesIO(); image.save(out,'JPEG',exif=exif); return out.getvalue()
+    def test_step_photos(self):
+        from PIL import Image
+        self.approved(); before=self.client.get('/export/1/package').data
+        edit=lambda i,**d: self.client.post(f'/revisions/{i}/edit',data={'csrf':'test-token','title':'Arrival','step_key':['0','1'],'step':['Check booking','Leave packet'],**d})
+        self.assertEqual(edit(1,photo_0=(io.BytesIO(b'<svg/>'),'x.jpg')).status_code,415)
+        self.assertEqual(edit(1,photo_0=(io.BytesIO(self.jpeg()),'x.jpg')).status_code,302)
+        shown=self.client.get('/revisions/2/photos/1'); self.assertEqual(shown.mimetype,'image/jpeg'); self.assertNotIn(b'SecretCamera',shown.data)
+        self.assertEqual(Image.open(io.BytesIO(shown.data)).size,(640,1280))  # upright and shrunk
+        for n in ('0','2','9'): self.assertEqual(self.client.get('/revisions/2/photos/'+n).status_code,404)
+        staff=self.member('staff'); self.assertEqual(staff.get('/revisions/2/photos/1').status_code,404)
+        self.post('/approve/2'); self.assertEqual(staff.get('/revisions/2/photos/1').status_code,200); self.assertIn(b'/revisions/2/photos/1',staff.get('/procedures/1').data)
+        self.assertIn(b'DCTDecode',self.client.get('/export/2/pdf').data); self.assertEqual(self.client.get('/handbook.pdf').status_code,200)
+        z=zipfile.ZipFile(io.BytesIO(self.client.get('/export/2/package').data)); self.assertEqual(z.read('photos/step-01.jpg'),shown.data); self.assertIn(b'photos/step-01.jpg',z.read('index.html'))
+        self.assertEqual(self.client.get('/export/1/package').data,before)
+        import video
+        with closing(app.db()) as c: self.assertEqual(len(list(video.slides(app.load_snapshot(c,2)))),4)
+        # The photo follows its step, can be replaced and removed, and old revisions keep theirs.
+        self.assertEqual(edit(2,step_key=['1','0'],step=['Leave packet','Check booking']).status_code,302)
+        self.assertEqual(self.client.get('/revisions/3/photos/2').data,shown.data)
+        self.assertIn(b'Photo removed',self.client.get('/procedures/1?revision=4&compare=3').data if edit(3,remove_photo_1='1').status_code==302 else b'')
+        self.assertEqual(self.client.get('/revisions/4/photos/2').status_code,404); self.assertEqual(self.client.get('/revisions/2/photos/1').data,shown.data)
+        for media_too in (True,False):
+            with self.post('/admin/backup',{'media':'1'} if media_too else {}) as response: data=response.data
+            with closing(app.db()) as c, c: database.begin_write(c); app.backup.restore(c,io.BytesIO(data)); snap=app.load_snapshot(c,2)
+            self.assertEqual(snap['photos'],[shown.data,None] if media_too else []); renderers.pdf(snap)
+            self.client=self.member('admin',f'boss{media_too}')  # restoring signed everyone out
+        with patch.object(app,'MAX_LIBRARY',10): self.assertEqual(edit(4,photo_0=(io.BytesIO(self.jpeg()),'x.jpg')).status_code,413)
+    def test_edit_transcript_and_joined_lines(self):
+        self.post('/transcripts',{'name':'Walk','transcript':self.srt()+'\n\n3\n00:00:07,000 --> 00:00:08,000\nIn the bocks'})
+        self.assertEqual(self.post('/recordings/1/transcript').status_code,302)  # a stray request changes nothing
+        self.assertEqual(self.post('/recordings/1/transcript',{'transcript':' '}).status_code,400)
+        fixed=self.srt()+'\n\n3\n00:00:07,000 --> 00:00:08,000\nIn the box'
+        self.assertEqual(self.post('/recordings/1/transcript',{'transcript':fixed}).status_code,302); self.assertNotIn(b'bocks',self.client.get('/recordings/1/transcript').data)
+        self.assertEqual(self.post('/recordings/1/draft',{'title':'A','cue':'1','join':'0','step_1':'x'}).status_code,400)
+        self.assertEqual(self.post('/recordings/1/draft',{'title':'Arrival','cue':['0','1'],'join':'2','step_0':'Check','step_1':'Leave the packet in the box'}).status_code,302)
+        self.post('/approve/1'); body=self.client.get('/export/1/checklist').data.decode()
+        self.assertIn('Step 2: 00:00:04,000 - 00:00:06,000; 00:00:07,000 - 00:00:08,000',body)
+        for url in ('/procedures/1','/revisions/1/edit'): self.assertIn(b'In the box',self.client.get(url).data)
+        self.assertEqual(self.client.get('/export/1/pdf').status_code,200)
+        with closing(app.db()) as c, c: c.execute('UPDATE revision_sources SET cues=?',(json.dumps([['00:00:01,000','00:00:03,000','Old form'],None]),))  # as saved before this release
+        self.assertIn(b'Old form',self.client.get('/procedures/1').data); self.assertIn(b'Step 1: 00:00:01,000 - 00:00:03,000',self.client.get('/export/1/checklist').data)
+        self.post('/revisions/1/edit',{'title':'Arrival','step':['Check','Leave']}); self.assertIn(b'Old form',self.client.get('/revisions/2/edit').data)
+    def test_compare(self):
+        snap=lambda steps,rules=(),photos=None: {'title':'T','steps':steps,'exceptions':[list(r) for r in rules],'photo_ids':photos or [None]*len(steps)}
+        diff=lambda a,b: changes.compare(a,b)
+        old=snap(['Unlock the door','Read the night log','Turn the sign'],[(1,'log missing','Call')])
+        self.assertFalse(diff(old,old)['any'])
+        result=diff(old,snap(['Check the gate','Unlock the front door','Read the night log'],[(2,'log missing','Call')]))
+        self.assertEqual([(r['kind'],r['number']) for r in result['steps']],[('added',1),('changed',2),('same',3),('removed',None)])
+        self.assertEqual(result['steps'][1]['words'],[('same','Unlock the'),('added','front'),('same','door')]); self.assertEqual(result['exceptions'],[])  # it stayed with its step
+        self.assertEqual([k for k,_ in diff(old,snap(old['steps'],[(0,'log missing','Call')]))['exceptions']],['removed','added'])
+        moved=diff(old,snap(['Turn the sign','Unlock the door','Read the night log'],[(2,'log missing','Call')])); self.assertEqual([r['notes'] for r in moved['steps']],[['Was step 3'],[],[]])
+        self.assertEqual(diff(old,snap(old['steps'],old['exceptions'],[7,None,None]))['steps'][0]['notes'],['Photo added'])
+        # Staff compare with what they signed, never with drafts.
+        self.approved(); staff=self.member('staff'); self.assertNotIn(b'What changed',staff.get('/procedures/1').data)
+        staff.post('/training/1/complete',data={'csrf':'test-token'})
+        self.post('/revisions/1/edit',{'title':'Arrival','step':['Secret wording','Leave packet']}); self.post('/revisions/2/edit',{'title':'Arrival','step':['Check <i>booking','Leave packet']}); self.post('/approve/3')
+        page=staff.get('/procedures/1?compare=2').data
+        self.assertIn(b'since you signed it off',page); self.assertIn(b'&lt;i&gt;',page); self.assertNotIn(b'Secret',page)
+        self.assertIn(b'Secret',self.client.get('/procedures/1?compare=2').data)
+    def test_register_filter(self):
+        for title,steps in (('Pool closing','Lock the gate'),('Office','Read log'),('Bathhouse','Mop')): self.post('/draft',{'title':title,'steps':steps})
+        self.post('/approve/1'); self.post('/admin/jobs',{'action':'add','name':'Desk & more'})
+        with closing(app.db()) as c, c: c.execute('INSERT INTO procedure_jobs VALUES (2,1)')
+        def titles(query): return re.findall(r'<h3><a[^>]+>([^<]+)',self.client.get('/?'+query).data.decode())
+        self.assertEqual(titles('q=GATE+pool'),['Pool closing']); self.assertEqual(titles('state=pending'),['Bathhouse','Office']); self.assertEqual(titles('state=approved'),['Pool closing'])
+        self.assertEqual(titles('job=Desk+%26+more'),['Office']); self.assertEqual(titles('job=-&q=mop'),['Bathhouse']); self.assertEqual(len(titles('state=odd')),3)
+        self.assertIn(b'Nothing matches',self.client.get('/?q=%25zzz').data)
+    def test_due_dates(self):
+        self.approved(); staff=self.member('staff','Sam'); day=86400; now=app.time.time()
+        due=lambda days,**d: self.post('/procedures/1/due',{'days':days,**d}).status_code
+        for bad in ('0','-1','x','999'): self.assertEqual(due(bad),400)
+        self.assertEqual(due('3'),302); self.assertEqual(self.post('/procedures/9/due',{'days':'3'}).status_code,404)
+        self.assertIn(b'Due 20',staff.get('/training').data); self.assertIn(b'Nothing is overdue',self.client.get('/training/records').data)
+        def state(name='Sam',p=1,ahead=0):
+            with closing(app.db()) as c, patch.object(app.time,'time',return_value=now+ahead*day): return app.training_status(c)[1](self.user_id(name),p)
+        self.assertFalse(state(ahead=3)[3]); self.assertTrue(state(ahead=5)[3])
+        with patch.object(app.time,'time',return_value=now+5*day):
+            self.assertIn(b'Overdue since',staff.get('/training').data); self.assertIn(b'2 people have',self.client.get('/training/records').data)
+            self.assertIn(',Yes',self.client.get('/training/records.csv').data.decode())
+        # Someone given an old procedure through a new job starts from that day, and so does a returning person.
+        old,boss='2020-01-01 00:00:00',self.user_id('admin')
+        with closing(app.db()) as c, c:
+            c.execute("INSERT INTO jobs(name) VALUES ('Desk')"); c.execute('INSERT INTO procedure_jobs VALUES (1,1)')
+            for sql in ('UPDATE users SET created_at=?','UPDATE approvals SET approved_at=?','UPDATE training_due SET since=?'): c.execute(sql,(old,))
+            c.execute("INSERT INTO job_dates VALUES ('procedure',1,1,?)",(old,)); c.execute("INSERT INTO user_jobs VALUES (?,1)",(boss,))
+        self.assertTrue(state('admin')[3])
+        sam=str(self.user_id('Sam')); save=lambda **d: self.post('/admin/jobs',{'action':'save','job':'1','name':'Desk','listed_user':sam,'listed_procedure':'1',**d})
+        save(user=sam,procedure='1'); self.assertFalse(state()[3])
+        save(procedure='1'); save(); self.assertFalse(state('admin')[3])  # now for everyone, counted from today
+        with closing(app.db()) as c, c: c.execute('UPDATE job_dates SET since=?',(old,))
+        self.assertTrue(state()[3]); self.post('/admin/people',{'action':'deactivate','user':sam}); self.post('/admin/people',{'action':'activate','user':sam}); self.assertFalse(state()[3])
+        self.post('/draft',{'title':'Second','steps':'x'}); self.assertEqual(due('',all='1'),302); self.assertIsNone(state()[2])
+        due('5',all='1')
+        with closing(app.db()) as c: self.assertEqual(c.execute('SELECT COUNT(*) FROM training_due').fetchone()[0],2)
+    def mail_setup(self,**extra): return self.post('/admin/email',{'action':'save','host':'smtp.example.com','port':'587','username':'u','password':'hunter 2x','sender':'training@example.com','site_url':'https://park.example.com/',**extra})
+    def test_email_settings(self):
+        for bad in ({'host':'a b'},{'port':'0'},{'sender':'x'},{'sender':'a@b.com\nBcc: c@d.com'},{'site_url':'https://x.com/path'},{'site_url':'javascript:x'},{'password':''}): self.assertEqual(self.mail_setup(**bad).status_code,400,bad)
+        self.assertEqual(self.mail_setup().status_code,302); page=self.client.get('/admin/email').data; self.assertNotIn(b'hunter 2x',page); self.assertIn(b'https://park.example.com"',page)
+        self.assertEqual(self.mail_setup(password='').status_code,302)
+        self.assertEqual(self.mail_setup(password='',host='evil.example.com').status_code,400)  # never send a saved password to another server
+        with closing(app.db()) as c: self.assertEqual(mailer.load(c)['password'],'hunter 2x')
+        with self.post('/admin/backup') as response: self.assertNotIn(b'hunter 2x',zipfile.ZipFile(io.BytesIO(response.data)).read('backup.json'))
+        fake=FakeMail()
+        with patch.object(mailer,'connect',fake.connect):
+            self.assertIn(b'Test sent',self.post('/admin/email',{'action':'test'}).data); self.assertEqual(fake.sent[0]['To'],'admin@example.com')
+            fake.down=True; self.assertIn(b'could not be reached',self.post('/admin/email',{'action':'test'}).data)
+        class Plain:
+            def __init__(self,*_,**__): self.closed=False
+            def ehlo(self): pass
+            def has_extn(self,_): return False
+            def close(self): self.closed=True
+            def login(self,*_): raise AssertionError('password sent without encryption')
+        with patch.object(mailer.smtplib,'SMTP',Plain), closing(app.db()) as c, self.assertRaisesRegex(mailer.MailError,'encryption'): mailer.connect(mailer.load(c))
+        self.post('/admin/email',{'action':'off'}); self.assertIn(b'Connect a mail server',self.client.get('/admin/email').data)
+    def test_invitation_and_reset(self):
+        self.assertEqual(app.app.test_client().get('/forgot').headers['Location'],'/login')
+        self.assertEqual(self.post('/admin/people',{'action':'invite','user':'1'}).status_code,400)
+        self.mail_setup(); fake=FakeMail()
+        link=lambda: re.search(r'https://park\.example\.com(/password/\S+)',fake.sent[-1].get_content())[1]
+        def visitor():
+            client=app.app.test_client(); client.get('/login')
+            with client.session_transaction() as s: return client,s['csrf']
+        with patch.object(mailer,'connect',fake.connect):
+            add=lambda name: self.post('/admin/people',{'action':'add','name':name,'username':name+'@example.com','role':'staff','invite':'1'})
+            response=add('sam'); self.assertEqual(response.status_code,302); self.assertIn(b'Invitation sent to sam@example.com',self.client.get(response.headers['Location']).data)
+            self.assertIn('Your organization',fake.sent[-1]['From']); first=link()
+            self.post('/admin/people',{'action':'invite','user':self.user_id('sam')}); second=link(); self.assertNotEqual(first,second)
+            client,token=visitor(); self.assertEqual(client.get(first).status_code,404)
+            page=client.get(second); self.assertEqual((page.status_code,page.headers['Referrer-Policy']),(200,'no-referrer')); self.assertIn(b'sam@example.com',page.data)
+            choose=lambda url,password: client.post(url,data={'csrf':token,'new_password':password}).status_code
+            self.assertEqual(choose(second,'short'),400); self.assertEqual(choose(second,'sams-own-password'),302)
+            client,token=visitor(); self.assertEqual(choose(second,'another-password'),404)
+            sign=lambda password: client.post('/login',data={'csrf':token,'username':'sam@example.com','password':password}).status_code
+            self.assertEqual(sign('sams-own-password'),302); self.assertEqual(client.get('/training').status_code,200)
+            # Reset: same answer for known and unknown addresses, and the link ignores a forged Host header.
+            evil='http://evil.example.com'; asker=app.app.test_client(); asker.get('/forgot',base_url=evil)
+            with asker.session_transaction(base_url=evil) as s: at=s['csrf']
+            ask=lambda name: asker.post('/forgot',data={'csrf':at,'username':name},base_url=evil)
+            count,opened=len(fake.sent),fake.connections; unknown=ask('nobody@example.com'); self.assertEqual((len(fake.sent),fake.connections),(count,opened+1))
+            known=ask('sam@example.com'); self.assertEqual(known.data,unknown.data); reset=link()
+            with patch.object(app.time,'time',return_value=app.time.time()+3601): self.assertEqual(client.get(reset).status_code,404)
+            self.assertEqual(client.get(reset).status_code,200)
+            for n in range(3): ask(f'other{n}@example.com')
+            self.assertEqual(ask('sam@example.com').status_code,400)  # five requests from one network
+            with self.post('/admin/backup') as response: data=response.data
+            with closing(app.db()) as c, c: database.begin_write(c); app.backup.restore(c,io.BytesIO(data))
+            self.assertEqual(app.app.test_client().get(reset).status_code,404)  # a restore cancels links
+            self.client=self.member('admin','boss')
+            self.post('/admin/people',{'action':'invite','user':self.user_id('sam')}); last=link()
+            self.post('/admin/people',{'action':'deactivate','user':self.user_id('sam')}); self.assertEqual(app.app.test_client().get(last).status_code,404)
+            fake.down=True; page=add('kim'); self.assertEqual(page.status_code,400); self.assertIn(b'class="secret"',page.data); self.assertIn(b'was not sent',page.data)
+    def test_reminders(self):
+        self.approved(); self.member('staff','sam'); self.member('staff','bad'); done=self.member('staff','ann'); done.post('/training/1/complete',data={'csrf':'test-token'})
+        self.post('/training/1/complete'); editor=self.member('editor','ed'); fake=FakeMail()
+        self.assertEqual(self.post('/training/remind').status_code,409); self.mail_setup()
+        with patch.object(mailer,'connect',fake.connect):
+            fake.down=True; self.assertEqual(self.post('/training/remind').status_code,409); fake.down=False
+            response=editor.post('/training/remind',data={'csrf':'test-token'}); self.assertEqual(response.headers['Location'],'/training/records?sent=2&recent=0&refused=1')
+            self.assertEqual({m['To'] for m in fake.sent},{'sam@example.com','ed@example.com'}); self.assertIn('Arrival <b>',fake.sent[0].get_content()); self.assertIn('https://park.example.com/training',fake.sent[0].get_content())
+            self.assertIn(b'Sent 2 reminders',self.client.get(response.headers['Location']).data)
+            self.assertEqual(app.send_reminders(),(0,3,0)); self.assertEqual(app.send_reminders(auto=True),(0,0,0))
+            self.mail_setup(auto='1'); self.assertEqual(app.send_reminders(auto=True),(0,0,0))  # nothing has a due date
+            self.post('/procedures/1/due',{'days':'2'}); self.assertEqual(app.send_reminders(auto=True),(0,3,0))
+            with patch.object(app.time,'time',return_value=app.time.time()+3*86400+60): worker.remind()
+            self.assertEqual(len(fake.sent),4); self.assertIn('due 20',fake.sent[-1].get_content())
+    def test_upgrade_from_previous_release(self):
+        """Data written before this release, without its tables, still works everywhere."""
+        self.approved(); self.post('/revisions/1/edit',{'title':'Arrival','step':['A','B']}); self.post('/approve/2')
+        with closing(app.db()) as c, c:
+            for table in ('photos','revision_photos','training_due','job_dates','reminder_log','mail_config','password_links'): c.execute(f'DROP TABLE {table}')
+        with patch.object(app.backup,'TABLES',[t for t in app.backup.TABLES if t not in ('photos','revision_photos','training_due','job_dates')]), closing(database.PostgresConnection(database.database_url()) if database.database_url() else database.sqlite3.connect(app.DB)) as c:
+            with app.backup.create(c) as old: data=old.read()
+        database._pg_ready.clear()
+        for url in ('/','/training','/training/records','/procedures/1','/revisions/2/edit','/admin','/admin/people','/export/2/package','/handbook.pdf'): self.assertEqual(self.client.get(url).status_code,200,url)
+        self.assertEqual(self.client.post('/admin/restore',data={'csrf':'test-token','confirm':'REPLACE','backup':(io.BytesIO(data),'b.zip')}).status_code,302)
+    def test_white_label(self):
+        """A complete fictional brand reaches every page and output, and ours reaches no export."""
+        from PIL import Image
+        import video
+        logo=io.BytesIO(); Image.new('RGB',(300,120),'#7a2f12').save(logo,'PNG'); logo.seek(0); marks=re.compile('Mad ?Mallard|Training Studio',re.I)
+        brand={'organization':'Juniper Bend RV Resort','portal':'Juniper Academy','primary_color':'#5b2a4e'}
+        self.assertEqual(self.client.post('/branding',data={**brand,'csrf':'test-token','logo':(logo,'logo.png'),'favicon':(io.BytesIO(logo.getvalue()),'f.png')}).status_code,302)
+        self.post('/samples'); self.post('/approve/1'); staff=self.member('staff')
+        body=lambda page: re.sub(r'<footer>.*?</footer>','',page.get_data(as_text=True))
+        pages=[app.app.test_client().get('/login')]+[staff.get(u) for u in ('/','/procedures/1','/account','/help','/missing')]+[staff.get('/help/'+s) for s in ('getting-started','staff-guide','troubleshooting')]
+        pages+=[self.client.get(u) for u in ('/','/recordings','/training/records','/admin','/admin/people','/admin/jobs','/admin/email','/admin/backup','/admin/storage','/settings/ai','/branding','/revisions/2/edit')]
+        for page in pages:
+            text=body(page); self.assertIn('Juniper Academy',text); self.assertIn('--accent:#5b2a4e',text); self.assertIn('/brand/2/logo',text); self.assertIsNone(marks.search(text),page.request.path)
+        with closing(app.db()) as c: snap=app.load_snapshot(c,1)
+        self.assertEqual(next(video.slides(snap))[0].getpixel((5,5)),(0x5b,0x2a,0x4e))
+        z=zipfile.ZipFile(io.BytesIO(staff.get('/export/1/package').data)); self.assertIn('logo.png',z.namelist())
+        outputs={n:z.read(n) for n in z.namelist() if n!='NOTICES.txt'}|{'handbook.pdf':self.client.get('/handbook.pdf').data,'diagram.txt':self.client.get('/export/1/diagram').data}
+        for name,data in outputs.items():
+            self.assertIsNone(marks.search(data.decode('latin-1')),name)
+            if name.endswith(('.txt','.svg','.html','.json')): self.assertIn(b'Juniper',data,name)
+        self.assertIn(b'DejaVu',z.read('NOTICES.txt'))
 if __name__=='__main__': unittest.main()

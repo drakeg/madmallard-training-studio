@@ -3,7 +3,7 @@
 Recordings in object storage are copied into a backup that includes media, so it can be restored anywhere.
 Without media, the backup keeps their location, which works again on a site using the same bucket.
 
-AI provider keys, the session secret and login-attempt counters are deliberately left out.
+AI provider keys, email settings, password links, the session secret and login-attempt counters are deliberately left out.
 """
 import json
 import tempfile
@@ -16,9 +16,9 @@ import storage
 FORMAT = 1
 TABLES = ['revisions', 'recordings', 'brands', 'approval_brands', 'transcripts', 'transcription_jobs', 'revision_sources', 'revision_history',
           'revision_exceptions', 'ai_config', 'brand_assets', 'users', 'completions', 'archived_procedures', 'approvals', 'videos', 'video_jobs',
-          'jobs', 'user_jobs', 'procedure_jobs', 'recording_objects']
-SERIAL = ('revisions', 'recordings', 'brands', 'users', 'jobs')
-LARGE = {'recordings': 'id', 'videos': 'revision'}  # read one row at a time to limit memory
+          'jobs', 'user_jobs', 'procedure_jobs', 'recording_objects', 'photos', 'revision_photos', 'training_due', 'job_dates']
+SERIAL = ('revisions', 'recordings', 'brands', 'users', 'jobs', 'photos')
+LARGE = {'recordings': 'id', 'videos': 'revision', 'photos': 'id'}  # read one row at a time to limit memory
 MAX_UNPACKED = 700 * 1024 * 1024
 
 
@@ -89,6 +89,8 @@ def restore(c, stream):
     except database.Error as exc:
         raise ValueError('This backup is damaged or incomplete.') from exc
     c.execute('DELETE FROM recording_objects WHERE bucket<>?', (storage.bucket(),))  # unreachable from this site
+    c.execute('DELETE FROM password_links')  # they point at accounts that may now be someone else's
+    c.execute('DELETE FROM reminder_log')
     c.execute('UPDATE users SET version=?', (int(time.time()),))  # ends every signed-in session
     if getattr(c, 'is_postgres', False):
         for table in SERIAL:

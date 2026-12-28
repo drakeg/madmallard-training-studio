@@ -41,6 +41,19 @@ Links to files are signed and expire: one hour for an upload, five minutes for a
 
 A [background worker](#background-worker) that serves a hosted site needs the same `S3_` settings in its `.env`. Without them it can't read the recordings.
 
+## Email
+
+Optional. With a mail account connected, the site sends invitations, password links and training reminders. Any provider with SMTP works, including an ordinary Gmail account.
+
+1. Open **Admin console → Email**.
+2. Enter the server, port, user name and password. For Gmail, use `smtp.gmail.com`, port `587`, your address and an [app password](https://myaccount.google.com/apppasswords).
+3. Check the address of this site. Links in messages use it, so enter the one your staff use.
+4. Save, then press **Send me a test**.
+
+Port 465 uses encryption from the start; other ports switch to it before the password is sent. The site won't send the password without encryption, except to a mail server on the same computer. Many providers limit how many messages you can send a day.
+
+If you change the site's address later, change it here too.
+
 ## Docker
 
 You need Docker with Compose.
@@ -73,7 +86,7 @@ All are optional and set as environment variables, or in `.env` for Docker.
 
 ## Background worker
 
-The worker is a separate program that transcribes recordings and makes videos. The rest of the site works without it.
+The worker is a separate program that transcribes recordings, makes videos and sends automatic reminders. The rest of the site works without it.
 
 ### Start it with Docker
 
@@ -90,7 +103,7 @@ Vercel can't run the worker, but a computer of yours can do the work for the hos
 docker compose --profile transcription run --rm worker python worker.py --once
 ```
 
-`--once` empties the queue and exits, which lets Neon go idle and saves its free compute hours. With `DATABASE_URL` set, the local copy of the site uses the hosted database too, so take care which one you're editing.
+`--once` empties the queue, sends any automatic reminders that are due and exits, which lets Neon go idle and saves its free compute hours. With `DATABASE_URL` set, the local copy of the site uses the hosted database too, so take care which one you're editing. To have reminders go out daily, run this command from a scheduled job on that computer.
 
 ### Run it without Docker
 

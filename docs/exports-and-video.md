@@ -20,11 +20,11 @@ The handbook uses today's branding throughout, unlike the other downloads. Each 
 
 ## Offline package
 
-Unzip it and open `index.html`. It contains the checklist, the diagram, your logo and the video if one was made. `manifest.json` lists each file with a checksum, so you can prove a copy hasn't been changed.
+Unzip it and open `index.html`. It contains the checklist, the diagram, step photos, your logo and the video if one was made. `manifest.json` lists each file with a checksum, so you can prove a copy hasn't been changed.
 
 ## Video
 
-Open an approved procedure and press **Make a video**. You get a title slide, one slide per step and per exception, and a closing slide. There is no narration. Each slide stays up long enough to read.
+Open an approved procedure and press **Make a video**. You get a title slide, one slide per step and per exception, and a closing slide. Step photos are shown beside the text. There is no narration. Each slide stays up long enough to read.
 
 Videos are made by the background worker. Reload the page after a minute or two. If it stays on "Queued", the worker isn't running; see [Installing and hosting](deployment.md#background-worker).
 

@@ -21,8 +21,15 @@ Open it and press **Correct this procedure**, or press **Correct** in the regist
 - change the title or the wording of any step
 - add, remove and reorder steps
 - add up to three exceptions
+- add one photo to a step
 
 Saving creates a new draft. Staff keep seeing the approved version until the new one is approved. Only the latest revision can be corrected or approved.
+
+## Add photos
+
+Choose a JPEG, PNG or WebP picture under a step when it names a place or a part. The photo appears on the procedure page, the printed checklist, the handbook, the video and the offline package, but not in the flow diagram.
+
+Photos are shrunk to 1280 pixels, and the location and camera details stored in the file are removed. Keep guests, license plates, keys and codes out of the picture. A photo stays with its step when you reorder. Earlier revisions keep the photo they had.
 
 ## Add exceptions
 
@@ -38,9 +45,28 @@ If you reorder steps, an exception stays with its step. If you remove a step, it
 
 1. In the register, open **Review and approve**.
 2. Read every step and exception, and check the flow diagram at the bottom.
-3. Press **Approve this revision**, or **Correct it first**.
+3. For a correction, **What changed since revision …** shows what was added, removed or reworded.
+4. Press **Approve this revision**, or **Correct it first**.
 
 Approving records your name, the date and the branding in use. It also asks anyone who signed off an earlier revision to read the new one. An approval can't be undone. To replace a bad version, correct it and approve the correction, or archive the procedure.
+
+## Find a procedure
+
+Once you have two or more, the register has a search box. It looks for all your words in the title and steps of the latest revision. You can also show only drafts waiting for approval, only what staff can see, or one job.
+
+## Compare revisions
+
+Open a procedure and expand **What changed since revision …**. To compare with another revision, choose it from the list. It covers the title, steps, exceptions and photos, and marks steps that moved.
+
+## Set a due date (admins)
+
+On the procedure page, enter the **days allowed to sign off**. Tick **Use this for every procedure** to set them all at once. Leave the number empty for no due date.
+
+Days count from the latest of these, so nobody is late for something they just received:
+
+- the current revision was approved
+- the person was added, reactivated or given the job
+- you set or changed the number of days
 
 ## Archive (admins)
 
@@ -48,6 +74,8 @@ Approving records your name, the date and the branding in use. It also asks anyo
 
 ## Training records
 
-**Training records** shows each active person against each current procedure. **Download CSV** gives you a spreadsheet for your files or an inspector. Deactivated people and archived procedures aren't included, so download a copy before you deactivate someone if you need their record at hand.
+**Training records** shows each active person against each current procedure, with due dates and who is overdue. **Download CSV** gives you a spreadsheet for your files or an inspector. Deactivated people and archived procedures aren't included, so download a copy before you deactivate someone if you need their record at hand.
+
+If [email is connected](deployment.md#email), **Email everyone with training left** sends each person a list of what they still have to sign off. Nobody gets more than one a day.
 
 A sign-off is the person's own statement. It doesn't prove skill, so watch new staff do important jobs.

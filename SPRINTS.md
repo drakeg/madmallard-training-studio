@@ -29,14 +29,14 @@ The story names who it is for, has acceptance criteria someone else could check,
 | 1 | Owner sign-in, recordings and local transcription | Merged |
 | 2 | Source-linked drafting, exceptions, branding, AI providers | Merged, AI providers in PR #26 |
 | 3 | Durable hosting: Postgres, login throttling, logo | Merged |
-| 4 | Staff accounts, roles and training sign-off | In review |
-| 5 | Branded outputs: PDF, diagram, video, offline package | In review |
-| 6 | Flexible editing and a complete hosted workflow | In review |
-| 7 | Backup, restore and in-app documentation | In review |
-| 8 | Pilot readiness | In review; three checks need the owner |
-| 9 | Pilot and paid launch | Planned |
+| 4 | Staff accounts, roles and training sign-off | Merged in PR #27 |
+| 5 | Branded outputs: PDF, diagram, video, offline package | Merged in PR #27 |
+| 6 | Flexible editing and a complete hosted workflow | Merged in PR #27 |
+| 7 | Backup, restore and in-app documentation | Merged in PR #27 |
+| 8 | Pilot readiness | Merged in PR #28; three checks still need the owner |
+| 9 | Pilot and paid launch | Launch readiness in review; the pilot itself needs a park |
 
-## Sprint 4: Staff accounts, roles and sign-off (in review)
+## Sprint 4: Staff accounts, roles and sign-off (merged)
 **Goal:** every person signs in as themselves, and a manager can prove who has read what.
 
 - As an admin I can add, deactivate and re-role people and reset passwords. *Done when the last admin can't lock themselves out, and temporary passwords must be replaced.* (L)
@@ -44,7 +44,7 @@ The story names who it is for, has acceptance criteria someone else could check,
 - As a manager I see who is complete, out of date or not started, and can export it. *Done when approving a correction marks earlier sign-offs "Updated".* (M)
 - As the existing owner I keep my login after upgrading. (S)
 
-## Sprint 5: Branded outputs (in review)
+## Sprint 5: Branded outputs (merged)
 **Goal:** one approved revision produces every format, all matching.
 
 - Printable PDF with tick boxes, exceptions and sign-off line. (M)
@@ -54,7 +54,7 @@ The story names who it is for, has acceptance criteria someone else could check,
 
 **Decision:** video uses FFmpeg with our own slides instead of HyperFrames. It needs no browser or Node runtime in the worker, and shares fonts and layout data with the PDF. Revisit if customers ask for motion or narration.
 
-## Sprint 6: Flexible editing and hosted workflow (in review)
+## Sprint 6: Flexible editing and hosted workflow (merged)
 **Goal:** every feature that can work on Vercel does, and corrections aren't limited to rewording.
 
 - Add, remove and reorder steps while sources and exceptions follow their step. (M)
@@ -63,13 +63,13 @@ The story names who it is for, has acceptance criteria someone else could check,
 - No `TRAINING_SECRET` needed; a key is created and stored. (S)
 - Archive procedures, setup guide, sample procedures, readable error pages. (M)
 
-## Sprint 7: Backup, restore and documentation (in review)
+## Sprint 7: Backup, restore and documentation (merged)
 **Goal:** a new admin can set up and run the site without asking us.
 
 - One-file backup and restore that also moves between SQLite and Postgres. *Done when a damaged file changes nothing.* (L)
 - Nine guides covering staff, editors, admins, hosting and troubleshooting, shown in the app by role and linked from each page. (L)
 
-## Sprint 8: Pilot readiness (in review)
+## Sprint 8: Pilot readiness (merged)
 **Goal:** a stranger at a real park gets from sign-up to first staff sign-off in under an hour.
 
 - As an editor I can upload a full-length recording to the hosted site. *Accept: 50 MiB uploads straight to object storage, bypassing Vercel's request limit; private links; deletion works.* (L) Built and tested against a local S3 server; not yet tried with a real bucket on Vercel.
@@ -79,13 +79,27 @@ The story names who it is for, has acceptance criteria someone else could check,
 - As the team we have validated transcription with a real Whisper model and real park audio. *Accept: three recordings, error notes, timing on ordinary hardware.* (M) Partly done: a real model runs in CI on sample speech. Real park recordings are still needed. See [results](validation/RESULTS.md).
 - As the team we have validated AI drafting with each provider. *Accept: a recorded result per provider on the same transcript.* (M) Partly done: local models run in CI. ChatGPT, Claude and Gemini need keys.
 
-## Sprint 9: Pilot and paid launch (planned)
+## Sprint 9: Pilot and paid launch (in progress)
 **Goal:** one park pays.
 
+### Launch readiness (in review)
+Everything that doesn't need a real park, plus the P1 backlog items a pilot is most likely to ask for.
+
+- White-label acceptance run from [WHITE_LABEL.md](WHITE_LABEL.md) with a full fictional brand. (M) Done, with an automated test. See [results](validation/WHITE_LABEL_RESULTS.md).
+- Tested upgrade path and v1.0.0 release notes. (S) Done. The tag itself waits for the pilot.
+- Pilot plan, observation log and pricing questions, ready to use. (S) Done: [validation/PILOT.md](validation/PILOT.md).
+- As an admin I can invite people by email, and people can reset their own password. *Accept: single-use links that expire; works with any SMTP account; everything still works without email.* (L) Done.
+- As a manager I can set due dates and send reminders. *Accept: nobody is overdue for something they were just given.* (L) Done.
+- As an editor I can add a photo to a step. *Accept: it appears in every output except the diagram; location data is removed; old revisions don't change.* (L) Done.
+- As a reviewer or returning staff member I see what changed between revisions. (M) Done.
+- As an editor I can search the register, correct a transcript and attach several source lines to a step. (M) Done.
+- Uploads that aren't recordings are refused by their content. (S) Done. The full decode happens in the worker, because hosted sites have no FFmpeg.
+
+### Needs the owner or a park
 - Run a two-week pilot with one real park; record where they get stuck. (L)
-- White-label acceptance run from [WHITE_LABEL.md](WHITE_LABEL.md) with a full fictional brand. (M)
 - Decide pricing from pilot evidence, and choose hosted, self-installed or both. (M)
-- Tag v1.0.0 with release notes and a tested upgrade path. (S)
+- Tag v1.0.0. (S)
+- The three Sprint 8 checks at the top of [BACKLOG.md](BACKLOG.md).
 
 ## Risks
 

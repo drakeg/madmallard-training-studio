@@ -19,11 +19,13 @@ The Procedures page lists the steps you still have to do until they're finished.
 | Editor | Shift leads who write procedures and follow up on training |
 | Admin | You, and one other person you trust as a backup |
 
-**Add someone.** Enter their name, email and role. You'll see a temporary password once. Pass it on in person or by phone. They must replace it when they first sign in, so sign-offs stay theirs alone. The site doesn't send email.
+**Add someone.** Enter their name, email and role. If [email is connected](deployment.md#email), they get a link to choose their own password. Otherwise you'll see a temporary password once. Pass it on in person or by phone. They must replace it when they first sign in, so sign-offs stay theirs alone.
 
 **Change role.** Takes effect at once. The person has to sign in again.
 
-**Reset password.** Gives a new temporary password and signs them out everywhere.
+**Email a password link** or **Send invitation again.** Sends a new link that works for 7 days and cancels earlier ones. Needs email.
+
+**Reset password**, called **Set a temporary password** when email is connected. Gives a new temporary password and signs them out everywhere.
 
 **Deactivate.** Do this the day someone leaves. They lose access immediately and drop out of training records. Their sign-offs are kept and return if you reactivate them. Accounts can't be deleted, because that would remove training history.
 
@@ -50,6 +52,14 @@ Set the organization name, portal name, main color, logo and favicon (the small 
 
 Branding changes the site right away. Procedures already approved keep the look they had. See [If your branding changes](exports-and-video.md#if-your-branding-changes).
 
+## Due dates and reminders
+
+Set how many days staff have on each [procedure's page](writing-procedures.md#set-a-due-date-admins). With email connected, editors and admins can send reminders from Training records. Automatic reminders go to people whose training is late or due within two days, at most every three days. They need the [background worker](deployment.md#background-worker).
+
+## Email
+
+Optional. Sends invitations, password links and reminders from your own mail account. See [Email](deployment.md#email).
+
 ## AI settings
 
 AI is optional. See [Set up AI](recordings-and-ai.md#set-up-ai-admins).
@@ -65,7 +75,8 @@ Shows whether recordings go to a storage bucket or the database, and checks the 
 ## Security
 
 - Five wrong passwords from one network, or 20 for one account, lock sign-in for 15 minutes. Resetting a person's password clears their account lock.
-- Passwords are stored as one-way hashes. Nobody can read them, including you.
+- Email links work once, expire, and stop working when a newer one is sent or the account is deactivated. Only a scrambled copy is stored. The email account's own password is stored readable in your database, so use an app password or an account made for this.
+- Passwords for signing in are stored as one-way hashes. Nobody can read them, including you.
 - Use HTTPS for any site reached over the internet. Vercel does this for you.
 - Don't put guest details, card numbers or alarm codes in procedures. Staff can read every procedure that applies to them.
 
@@ -73,7 +84,7 @@ Shows whether recordings go to a storage bucket or the database, and checks the 
 
 | When | What |
 |---|---|
-| Weekly in season | Download a backup. Look at training records for "To do" and "Updated" |
+| Weekly in season | Download a backup. Look at training records for overdue and "Updated" |
 | When someone starts or leaves | Add or deactivate their account |
 | Start of season | Reread every procedure and archive what you no longer do |
 | Before an upgrade | Download a backup |

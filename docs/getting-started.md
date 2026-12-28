@@ -18,9 +18,10 @@ Training Studio turns the way your best people do a job into written procedures 
 | Download checklists, diagrams and packages | Yes | Yes | Yes |
 | Write and correct procedures | | Yes | Yes |
 | Use recordings, transcripts and AI suggestions | | Yes | Yes |
-| See everyone's training records | | Yes | Yes |
+| See everyone's training records and send reminders | | Yes | Yes |
 | Approve and archive procedures | | | Yes |
-| Manage people, branding, AI settings and backups | | | Yes |
+| Set due dates | | | Yes |
+| Manage people, branding, email, AI settings and backups | | | Yes |
 
 ## Words you'll see
 

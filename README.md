@@ -7,8 +7,8 @@ Turn the way your best people work into approved procedures that staff read and 
 
 ## What it does
 - **Capture** routines by typing, recording, or pasting a transcript. Optional AI suggests steps.
-- **Approve** one current version of each procedure. Older revisions stay on file.
-- **Assign** procedures by job, so people only see what they need.
+- **Approve** one current version of each procedure. Older revisions stay on file, and you can see what changed.
+- **Assign** procedures by job, so people only see what they need, with due dates and email reminders.
 - **Train** staff with their own sign-in and sign-off, and export who has completed what.
 - **Share** a printed handbook, branded PDF checklists, flow diagrams, captioned videos and offline packages.
 
@@ -48,6 +48,8 @@ Tests use SQLite. To run them on Postgres, set `DATABASE_URL` to an empty, dispo
 | `renderers.py`, `video.py` | Every branded output |
 | `worker.py`, `transcription.py` | Background queue |
 | `ai_drafting.py`, `drafting.py` | AI providers and transcript parsing |
+| `media.py`, `changes.py` | Upload checks and photos, revision comparison |
+| `mailer.py` | Outgoing email over SMTP |
 | `storage.py` | Direct uploads to an S3-compatible bucket |
 | `manage.py`, `validate.py` | Password reset command, checks with real models |
 | `backup.py`, `help_center.py` | Backup and restore, in-app help |

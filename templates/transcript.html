@@ -2,7 +2,8 @@
 {% block title %}Transcript | {{brand[2]}}{% endblock %}
 {% block head %}{% if job and job[0] in ('queued','running') and not saved and worker %}<meta http-equiv="refresh" content="5">{% endif %}{% endblock %}
 {% block content %}<p><a href="/recordings">← Recording library</a></p><h1>{{name}}</h1>
-{% if saved %}<p>The transcript is ready. Next, choose which lines are steps.</p><p><a class="button" href="/recordings/{{i}}/draft">Build procedure</a></p><pre>{{saved[0]}}</pre>
+{% if saved %}<p>The transcript is ready. Next, choose which lines are steps.</p><p><a class="button" href="/recordings/{{i}}/draft">Build procedure</a></p>{% if request.args.get('saved') %}<p class="notice" role="status">Transcript saved.</p>{% endif %}<pre>{{saved[0]}}</pre>
+<details class="panel"><summary>Correct the transcript</summary><p class="muted">Fix misheard words here before you build steps. Keep the number and time lines as they are. Procedures already built keep the words they were made from.</p><form method="post"><input type="hidden" name="csrf" value="{{csrf()}}"><label>Transcript<textarea name="transcript" rows="16" required maxlength="200000" class="mono">{{saved[0]}}</textarea></label><button>Save transcript</button></form></details>
 {% else %}<div class="workspace-grid even"><section class="panel"><h2>Transcribe automatically</h2>
 {% if job %}<p role="status"><strong>{{job[0]|capitalize}}</strong></p>{% if job[1] %}<p role="alert">{{job[1]}}</p>{% endif %}{% endif %}
 {% if not job or job[0]=='failed' %}<p class="muted">Whisper turns speech into text on your own hardware. Nothing is sent to a cloud service.</p><form method="post"><input type="hidden" name="csrf" value="{{csrf()}}"><button>{{'Retry transcription' if job else 'Transcribe this recording'}}</button></form>{% else %}<p>You can leave this page; the work continues in the background.</p>{% endif %}

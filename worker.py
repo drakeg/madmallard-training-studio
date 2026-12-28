@@ -1,6 +1,6 @@
 """Durable transcription and video queue (SQLite or Postgres); run separately from the web process.
 
-`python worker.py` keeps polling. `python worker.py --once` empties the queue and exits, which suits a
+`python worker.py` keeps polling, and sends training reminders if an admin turned them on. `python worker.py --once` empties the queue and exits, which suits a
 hosted database that should be allowed to go idle.
 """
 import sys
@@ -8,7 +8,8 @@ import time
 import secrets
 from contextlib import closing
 import database
-from app import db, load_media, load_snapshot
+from app import db, load_media, load_snapshot, send_reminders
+from mailer import MailError
 from transcription import transcribe
 from video import render
 
@@ -72,9 +73,19 @@ def heartbeat():
         c.execute('INSERT INTO worker_status VALUES (1,?) ON CONFLICT(id) DO UPDATE SET seen_at=excluded.seen_at', (int(time.time()),))
 
 
+def remind():
+    """Automatic training reminders, when an admin has turned them on."""
+    try: sent = send_reminders(auto=True)[0]
+    except MailError as exc: print(f'Reminders not sent: {exc}', file=sys.stderr)
+    else:
+        if sent: print(f'Sent {sent} training reminder(s).')
+
+
 if __name__ == '__main__':
-    beat = 0
+    beat = reminded = 0
     while True:
+        if time.time() - reminded >= 3600:
+            remind(); reminded = time.time()
         if '--once' not in sys.argv and time.time() - beat >= 60:
             heartbeat(); beat = time.time()
         if not (run_one() or run_video()):

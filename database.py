@@ -50,6 +50,15 @@ SCHEMA = [
     # Recordings held in object storage; their `media` column is empty.
     'CREATE TABLE IF NOT EXISTS recording_objects (recording INTEGER PRIMARY KEY, bucket TEXT NOT NULL, key TEXT NOT NULL, size {bigint} NOT NULL)',
     'CREATE TABLE IF NOT EXISTS pending_uploads (key TEXT PRIMARY KEY, name TEXT NOT NULL, size {bigint} NOT NULL, user_id INTEGER NOT NULL, created_at {bigint} NOT NULL)',
+    # Step photos. Revisions share a photo until it is replaced, so older revisions keep theirs.
+    'CREATE TABLE IF NOT EXISTS photos (id {pk}, data {blob} NOT NULL)',
+    'CREATE TABLE IF NOT EXISTS revision_photos (revision INTEGER PRIMARY KEY, photos TEXT NOT NULL)',
+    # Due dates: days allowed per procedure, and when people and procedures joined a job (job 0: became active again).
+    'CREATE TABLE IF NOT EXISTS training_due (procedure_id INTEGER PRIMARY KEY, days INTEGER NOT NULL, since TEXT NOT NULL)',
+    'CREATE TABLE IF NOT EXISTS job_dates (kind TEXT NOT NULL, item INTEGER NOT NULL, job_id INTEGER NOT NULL, since TEXT NOT NULL, PRIMARY KEY(kind,item,job_id))',
+    'CREATE TABLE IF NOT EXISTS reminder_log (user_id INTEGER PRIMARY KEY, sent_at {bigint} NOT NULL)',
+    'CREATE TABLE IF NOT EXISTS mail_config (id INTEGER PRIMARY KEY CHECK(id=1), host TEXT NOT NULL, port INTEGER NOT NULL, username TEXT NOT NULL, password TEXT NOT NULL, sender TEXT NOT NULL, site_url TEXT NOT NULL, auto INTEGER NOT NULL DEFAULT 0)',
+    'CREATE TABLE IF NOT EXISTS password_links (token TEXT PRIMARY KEY, user_id INTEGER NOT NULL, expires_at {bigint} NOT NULL)',
     'CREATE TABLE IF NOT EXISTS app_secret (id INTEGER PRIMARY KEY CHECK(id=1), value TEXT NOT NULL)',
 ]
 SQLITE_TYPES = {'pk': 'INTEGER PRIMARY KEY', 'blob': 'BLOB', 'now': 'CURRENT_TIMESTAMP', 'bigint': 'INTEGER'}
