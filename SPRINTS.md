@@ -34,7 +34,8 @@ The story names who it is for, has acceptance criteria someone else could check,
 | 6 | Flexible editing and a complete hosted workflow | Merged in PR #27 |
 | 7 | Backup, restore and in-app documentation | Merged in PR #27 |
 | 8 | Pilot readiness | Merged in PR #28; three checks still need the owner |
-| 9 | Pilot and paid launch | Launch readiness in review; the pilot itself needs a park |
+| 9 | Pilot and paid launch | Launch readiness merged in PR #29; the pilot itself needs a park |
+| 10 | Hosted backups without the size limit | In review |
 
 ## Sprint 4: Staff accounts, roles and sign-off (merged)
 **Goal:** every person signs in as themselves, and a manager can prove who has read what.
@@ -82,7 +83,7 @@ The story names who it is for, has acceptance criteria someone else could check,
 ## Sprint 9: Pilot and paid launch (in progress)
 **Goal:** one park pays.
 
-### Launch readiness (in review)
+### Launch readiness (merged)
 Everything that doesn't need a real park, plus the P1 backlog items a pilot is most likely to ask for.
 
 - White-label acceptance run from [WHITE_LABEL.md](WHITE_LABEL.md) with a full fictional brand. (M) Done, with an automated test. See [results](validation/WHITE_LABEL_RESULTS.md).
@@ -101,11 +102,20 @@ Everything that doesn't need a real park, plus the P1 backlog items a pilot is m
 - Tag v1.0.0. (S)
 - The three Sprint 8 checks at the top of [BACKLOG.md](BACKLOG.md).
 
+## Sprint 10: Hosted backups (in review)
+**Goal:** a park on Vercel can back up and restore everything, not just the text.
+
+- As an admin I can save a full backup to the bucket and restore from it. *Accept: larger than 4.5 MB in both directions; a damaged file changes nothing; backups are still listed after losing the database.* (L) Done.
+- As an admin I can bring a backup file from another server. *Accept: uploads straight to the bucket; files that aren't ZIPs are refused.* (M) Done.
+- As an admin I can move older recordings out of the database. *Accept: each is checked in the bucket before it is removed; safe to stop and continue.* (M) Done.
+
+Tried in a browser against a local S3 server and Postgres with an 18 MB backup, including by keyboard and at 390 px. Not yet tried with a real bucket on Vercel.
+
 ## Risks
 
 | Risk | Response |
 |---|---|
 | Demand is unproven | Recruit the pilot park before building past Sprint 8 |
-| Vercel's 4.5 MB limit blocks media | Direct uploads to object storage; transcript paste needs no storage |
+| Vercel's 4.5 MB limit blocks media and backups | Both go through object storage; transcript paste needs no storage |
 | AI drops a safety step | Suggestions are never saved automatically, sources stay visible, approval is admin-only |
 | Sign-off mistaken for proof of skill | Stated in the staff and editor guides |

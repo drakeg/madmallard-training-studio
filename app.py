@@ -826,7 +826,10 @@ def stored_object(c, i):
 def load_media(i):
     with closing(db()) as c:
         found = stored_object(c, i)
-        if not found: return bytes(c.execute('SELECT media FROM recordings WHERE id=?', (i,)).fetchone()[0])
+        if not found:
+            data = bytes(c.execute('SELECT media FROM recordings WHERE id=?', (i,)).fetchone()[0])
+            found = None if data else stored_object(c, i)  # it may have been moved to the bucket between the two reads
+            if not found: return data
     return storage.get(*found)
 
 PENDING_SECONDS = 24 * 3600
@@ -1198,29 +1201,96 @@ def storage_state():
 def storage_page():
     origin=site_origin()
     results=storage.check(origin) if request.method=='POST' and storage.configured() else None
-    return render_template('storage.html',state=storage_state(),missing=storage.missing(),results=results,rules=json.dumps(storage.cors_rules(origin),indent=2),bucket=storage.bucket())
+    with closing(db()) as c: waiting=c.execute(IN_DATABASE).fetchone()
+    return render_template('storage.html',state=storage_state(),waiting=waiting,moved=request.args.get('moved',type=int),missing=storage.missing(),results=results,rules=json.dumps(storage.cors_rules(origin),indent=2),bucket=storage.bucket())
+
+IN_DATABASE='SELECT COUNT(*),COALESCE(SUM(length(media)),0) FROM recordings WHERE length(media)>0'
+MOVE_SECONDS=20
+
+@app.post('/admin/storage/move')
+def storage_move():
+    """Move recordings from the database to the bucket, one at a time, stopping before a hosted request would time out."""
+    if not storage.configured(): abort(409,'Recording storage is not set up on this server.')
+    started,moved=time.monotonic(),0
+    while time.monotonic()-started<MOVE_SECONDS:
+        with closing(db()) as c: row=c.execute('SELECT id,name,media FROM recordings WHERE length(media)>0 ORDER BY id LIMIT 1').fetchone()
+        if not row: break
+        data,key=bytes(row[2]),f'recordings/{secrets.token_hex(16)}{PurePath(row[1]).suffix.lower()}'
+        storage.put(key,data)
+        if storage.size(key)!=len(data): raise storage.StorageError('A recording did not arrive complete, so it was kept in the database.')
+        with closing(db()) as c, c:
+            database.begin_write(c)
+            kept=c.execute("UPDATE recordings SET media=? WHERE id=? AND length(media)>0 RETURNING id",(b'',row[0])).fetchone()
+            if kept: c.execute('INSERT INTO recording_objects VALUES (?,?,?,?)',(row[0],storage.bucket(),key,len(data)))
+        if kept: moved+=1
+        else: storage.delete(key)  # deleted, or moved by someone else, in the meantime
+    return redirect(f'/admin/storage?moved={moved}')
 
 @app.get('/admin/backup')
 def backup_page():
-    return render_template('backup.html')
+    stored,problem=[],None
+    if storage.configured():
+        try: stored=backup.stored()
+        except storage.StorageError as exc: problem=str(exc)
+    return render_template('backup.html',direct=storage.configured() and not problem,stored=stored,problem=problem,done=request.args.get('done'))
 
 @app.post('/admin/backup')
 def backup_download():
-    with closing(db()) as c:
-        out=backup.create(c,include_media=bool(request.form.get('media')))
+    full=bool(request.form.get('media'))
+    try:
+        with closing(db()) as c: out=backup.create(c,include_media=full)
+    except OSError: abort(413,'This server ran out of temporary space for the backup. Leave out recordings, videos and photos, or run the backup on your own computer.')
+    if request.form.get('to')=='storage':
+        with out: storage.put_file(backup.PREFIX+backup.new_name('full' if full else 'light'),out)
+        return redirect('/admin/backup?done=saved')
     response=send_file(out,mimetype='application/zip',as_attachment=True,download_name=time.strftime('training-studio-backup-%Y-%m-%d.zip',time.gmtime()),max_age=0)
     response.headers['Cache-Control']='no-store'
     return response
 
+def stored_backup(name):
+    if not backup.STORED.fullmatch(name): abort(404)
+    return backup.PREFIX+name
+
+@app.get('/admin/backups/<name>')
+def stored_backup_download(name):
+    response=redirect(storage.download_link(stored_backup(name),'training-studio-backup-'+name))
+    response.headers['Cache-Control']='no-store'
+    return response
+
+@app.post('/admin/backups/<name>/delete')
+def stored_backup_delete(name):
+    storage.delete(stored_backup(name))
+    return redirect('/admin/backup?done=deleted')
+
+@app.post('/admin/backups/uploads')
+def backup_upload_start():
+    if not storage.configured(): abort(409,'Recording storage is not set up on this server.')
+    size=request.form.get('size',type=int)
+    if not size or size<1: abort(400,'That file is empty.')
+    if size>backup.MAX_UNPACKED: abort(413,'This backup is too large to restore here.')
+    name=backup.new_name('uploaded')
+    return {'key':name,'url':storage.upload_link(backup.PREFIX+name,size)}
+
+@app.post('/admin/backups/uploads/finish')
+def backup_upload_finish():
+    key=stored_backup(request.form.get('key',''))
+    if not storage.size(key): abort(422,'The upload did not complete. Choose the file again.')
+    if storage.head(key,4)!=b'PK\x03\x04':
+        storage.delete(key); abort(415,'That file is not a Training Studio backup. Nothing was added.')
+    return {'next':'/admin/backup?done=uploaded'}
+
 @app.post('/admin/restore')
 def restore():
-    upload=request.files.get('backup')
+    upload,stored=request.files.get('backup'),request.form.get('stored')
     if request.form.get('confirm','').strip().upper()!='REPLACE': abort(400,'Type REPLACE to confirm. Nothing was changed.')
-    if not upload or not upload.filename: abort(400,'Choose a backup file. Nothing was changed.')
+    if not stored and (not upload or not upload.filename): abort(400,'Choose a backup file. Nothing was changed.')
+    try: source=storage.get_file(stored_backup(stored),backup.MAX_UNPACKED) if stored else upload.stream
+    except storage.StorageError: raise
+    except OSError: abort(413,'This server ran out of temporary space for the backup. Nothing was changed.')
     try:
-        with closing(db()) as c,c:
+        with source, closing(db()) as c,c:
             database.begin_write(c)
-            backup.restore(c,upload.stream)
+            backup.restore(c,source)
     except ValueError as exc: abort(400,f'{exc} Nothing was changed.')
     session.clear()
     return redirect('/login')

@@ -48,6 +48,8 @@
 
 **"The upload was interrupted" every time.** The bucket probably doesn't allow uploads from this site's address. An admin should open Recording storage, press Check storage and add the rule it shows.
 
+**"Your storage bucket can't be used for backups right now."** The bucket is unreachable, or its access key may not list files. Run the check under Recording storage, then check the key's permissions.
+
 **"This recording is in a storage bucket this server is not connected to."** The `S3_` settings are missing or name another bucket. On a background worker, copy them from the site.
 
 **Transcription or video stays on "Queued".** The background worker isn't running. An admin can check the admin console and start it. Meanwhile you can paste a transcript.

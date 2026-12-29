@@ -66,7 +66,7 @@ AI is optional. See [Set up AI](recordings-and-ai.md#set-up-ai-admins).
 
 ## Recording storage
 
-Shows whether recordings go to a storage bucket or the database, and checks the connection. See [Recording storage](deployment.md#recording-storage).
+Shows whether recordings go to a storage bucket or the database, and checks the connection. It also moves older recordings from the database to the bucket. See [Recording storage](deployment.md#recording-storage).
 
 ## The admin console
 

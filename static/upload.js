@@ -1,6 +1,7 @@
-// Sends a recording straight to object storage with a short-lived signed link, so it skips the web server's size limit.
+// Sends a recording or backup straight to object storage with a short-lived signed link, so it skips the web server's size limit.
 document.querySelectorAll('form[data-direct-upload]').forEach(form => {
   const button = form.querySelector('button'), bar = form.querySelector('progress'), status = form.querySelector('[role=status]');
+  const base = form.dataset.directUpload || '/recordings/uploads';
   let busy = false;
   const post = async (url, fields) => {
     const response = await fetch(url, {method: 'POST', headers: {Accept: 'application/json'}, body: new URLSearchParams({csrf: form.elements.csrf.value, ...fields})});
@@ -23,16 +24,16 @@ document.querySelectorAll('form[data-direct-upload]').forEach(form => {
   addEventListener('beforeunload', event => { if (busy) event.preventDefault(); });
   form.addEventListener('submit', async event => {
     event.preventDefault();
-    const file = form.elements.recording.files[0];
+    const file = form.querySelector('input[type=file]').files[0];
     if (!file || busy) return;
     busy = button.disabled = true;
     bar.hidden = false; bar.value = 0;
     status.textContent = 'Uploading. Keep this page open.';
     try {
-      const {key, url} = await post('/recordings/uploads', {name: file.name, size: file.size});
+      const {key, url} = await post(base, {name: file.name, size: file.size});
       await send(url, file);
       status.textContent = 'Checking the file.';
-      const {next} = await post('/recordings/uploads/finish', {key});
+      const {next} = await post(base + '/finish', {key});
       busy = false;
       location.assign(next);
     } catch (error) {
