@@ -7,6 +7,10 @@ No production release yet. Use semantic versioning from v1.0.0 (see Sprint 9 in 
 
 **To release:** set `VERSION` to `1.0.0`, remove "release candidate" here, merge, then tag that commit `v1.0.0`.
 
+### Added in Sprint 10
+- Save, list, download, delete and restore full backups in the storage bucket, so Vercel's request limit no longer applies to them.
+- Move recordings from the database to the bucket.
+
 ### Added in Sprint 9
 - Email invitations, self-service password reset and training reminders through any SMTP account. Optional.
 - Due dates, overdue status in training records and the CSV file. The CSV has two new columns at the end.

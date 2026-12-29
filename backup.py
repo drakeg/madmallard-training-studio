@@ -6,6 +6,8 @@ Without media, the backup keeps their location, which works again on a site usin
 AI provider keys, email settings, password links, the session secret and login-attempt counters are deliberately left out.
 """
 import json
+import re
+import secrets
 import tempfile
 import time
 import zipfile
@@ -20,6 +22,20 @@ TABLES = ['revisions', 'recordings', 'brands', 'approval_brands', 'transcripts',
 SERIAL = ('revisions', 'recordings', 'brands', 'users', 'jobs', 'photos')
 LARGE = {'recordings': 'id', 'videos': 'revision', 'photos': 'id'}  # read one row at a time to limit memory
 MAX_UNPACKED = 700 * 1024 * 1024
+PREFIX = 'backups/'
+STORED = re.compile(r'(\d{8}T\d{6}Z)-(full|light|uploaded)-[0-9a-f]{8}\.zip')
+
+
+def new_name(kind): return f"{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}-{kind}-{secrets.token_hex(4)}.zip"
+
+
+def stored():
+    """[(name, kind, 'YYYY-MM-DD HH:MM', size)], newest first. Read from the bucket itself, so it survives losing the database."""
+    found = []
+    for key, size in storage.files(PREFIX):
+        match = STORED.fullmatch(key.removeprefix(PREFIX))
+        if match: found.append((match[0], match[2], time.strftime('%Y-%m-%d %H:%M', time.strptime(match[1], '%Y%m%dT%H%M%SZ')), size))
+    return sorted(found, reverse=True)
 
 
 def columns(c, table):
@@ -45,8 +61,11 @@ def create(c, include_media=True):
             rows = []
             for row in source:
                 row = list(row)
-                if table == 'recordings' and row[names.index('id')] in objects:
-                    try: row[names.index('media')] = storage.get(*objects[row[names.index('id')]])
+                found = objects.get(row[names.index('id')]) if table == 'recordings' and include_media else None
+                if table == 'recordings' and include_media and not found and not len(row[names.index('media')]):  # moved to the bucket since we started
+                    found = c.execute('SELECT key,size FROM recording_objects WHERE recording=?', (row[names.index('id')],)).fetchone()
+                if found:
+                    try: row[names.index('media')] = storage.get(*found)
                     except storage.StorageError as exc: raise storage.StorageError(f'Recording "{row[names.index("name")]}": {exc}') from None
                 for n, value in enumerate(row):
                     if isinstance(value, (bytes, memoryview)):

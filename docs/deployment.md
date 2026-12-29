@@ -37,7 +37,7 @@ Optional. With a private storage bucket connected, browsers send recordings stra
 4. Redeploy, then open **Admin console → Recording storage** and press **Check storage**.
 5. If "Allow uploads from this site" fails, copy the rule shown there into the bucket's **CORS policy** and check again. A token limited to one bucket usually can't change this itself.
 
-Links to files are signed and expire: one hour for an upload, five minutes for a download. Recordings already in the database stay there and keep working. If you change your site's address, run the check again.
+Links to files are signed and expire: one hour for an upload, five minutes for a download. Recordings already in the database keep working there. To free that space, press **Move to the bucket** on the same page, and again until none are left. [Backups](backup-and-restore.md) can also be saved to the bucket; this needs permission to list files, which Object Read & Write includes on R2 and `s3:ListBucket` gives on AWS. If you change your site's address, run the check again.
 
 A [background worker](#background-worker) that serves a hosted site needs the same `S3_` settings in its `.env`. Without them it can't read the recordings.
 

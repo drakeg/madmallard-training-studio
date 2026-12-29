@@ -45,6 +45,10 @@ class FakeStorage:
                     else: fake.objects[key]=body
                     return self.reply(200)
                 if self.command=='DELETE': fake.objects.pop(key,None); return self.reply(204)
+                query=parse_qs(url.query)
+                if 'list-type' in query:
+                    rows=''.join(f'<Contents><Key>{k}</Key><Size>{len(v)}</Size></Contents>' for k,v in sorted(fake.objects.items()) if k.startswith(query['prefix'][0]))
+                    return self.reply(200,f'<ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><IsTruncated>false</IsTruncated>{rows}</ListBucketResult>'.encode())
                 found=fake.cors if cors else fake.objects.get(key)
                 if found is not None and self.headers.get('Range'): return self.reply(206,found[:int(self.headers['Range'].split('-')[1])+1])
                 self.reply(404) if found is None else self.reply(200,found)
@@ -668,6 +672,53 @@ class Workflow(unittest.TestCase):
                 return bytes(c.execute('SELECT media FROM recordings').fetchone()[0]), c.execute('SELECT COUNT(*) FROM recording_objects').fetchone()[0]
         self.assertEqual(restored(full),(AUDIO,0)); self.assertEqual(restored(light),(b'',0))
         with patch.dict('os.environ',fake.env): self.assertEqual(restored(light),(b'',1))
+    def test_stored_backups(self):
+        self.approved(); self.post('/recordings',{'recording':(io.BytesIO(AUDIO),'a.wav')})
+        ask=lambda url,**data: self.client.post(url,data={'csrf':'test-token',**data},headers={'Accept':'application/json'})
+        names=lambda: re.findall(r'<option value="([^"]+)"',self.client.get('/admin/backup').data.decode())
+        self.assertEqual(ask('/admin/backups/uploads',size=5).status_code,409)
+        with FakeStorage() as fake, patch.dict('os.environ',fake.env):
+            fake.objects['backups/notes.txt']=b'x'; self.assertEqual(names(),[])
+            self.assertEqual(self.post('/admin/backup',{'media':'1','to':'storage'}).status_code,302)
+            name,=names(); self.assertIn('-full-',name); saved=fake.objects['backups/'+name]
+            link=self.client.get('/admin/backups/'+name); self.assertEqual(link.status_code,302); self.assertIn('X-Amz-Expires=300',link.headers['Location'])
+            for bad in ('notes.txt','..%2Frecordings%2Fx','x'): self.assertEqual(self.client.get('/admin/backups/'+bad).status_code,404); self.assertEqual(self.post(f'/admin/backups/{bad}/delete').status_code,404)
+            # A file from another server goes straight to the bucket; anything that isn't a ZIP is removed again.
+            self.assertEqual(ask('/admin/backups/uploads',size=app.backup.MAX_UNPACKED+1).status_code,413); self.assertEqual(ask('/admin/backups/uploads',size=0).status_code,400)
+            start=ask('/admin/backups/uploads',size=len(saved)).json; self.assertEqual(ask('/admin/backups/uploads/finish',key=start['key']).status_code,422)
+            fake.objects['backups/'+start['key']]=b'junk'; self.assertEqual(ask('/admin/backups/uploads/finish',key=start['key']).status_code,415); self.assertNotIn('backups/'+start['key'],fake.objects)
+            fake.objects['backups/'+start['key']]=saved; self.assertEqual(ask('/admin/backups/uploads/finish',key=start['key']).status_code,200); self.assertEqual(len(names()),2)
+            self.post(f"/admin/backups/{start['key']}/delete"); self.assertEqual(names(),[name])
+            self.post('/draft',{'title':'Later','steps':'x'})
+            restore=lambda which,word='REPLACE': self.post('/admin/restore',{'stored':which,'confirm':word})
+            self.assertEqual(restore(name,'no').status_code,400); self.assertEqual(restore('../x').status_code,404)
+            broken=app.backup.new_name('full'); fake.objects['backups/'+broken]=b'PK junk'; self.assertEqual(restore(broken).status_code,400)
+            fake.down=True; page=self.client.get('/admin/backup'); self.assertEqual(page.status_code,200); self.assertIn(b'role="alert"',page.data); self.assertIn(b'type="file" name="backup"',page.data)
+            self.assertEqual(restore(name).status_code,502); fake.down=False
+            self.assertIn(b'Later',self.client.get('/').data)
+            self.assertEqual(restore(name).headers['Location'],'/login')
+            with closing(app.db()) as c:
+                self.assertEqual(c.execute('SELECT COUNT(*) FROM revisions').fetchone()[0],1)
+                self.assertEqual(bytes(c.execute('SELECT media FROM recordings').fetchone()[0]),AUDIO)
+    def test_move_recordings(self):
+        for n in range(3): self.post('/recordings',{'recording':(io.BytesIO(AUDIO+bytes([n])),f'{n}.wav')})
+        self.post('/transcripts',{'name':'Words only','transcript':'Check booking'})
+        self.assertEqual(self.post('/admin/storage/move').status_code,409)
+        with FakeStorage() as fake, patch.dict('os.environ',fake.env):
+            self.assertIn(b'3 recordings (',self.client.get('/admin/storage').data)
+            fake.down=True; self.assertEqual(self.post('/admin/storage/move').status_code,502); self.assertEqual(app.load_media(1),AUDIO+b'\0'); fake.down=False
+            with patch.object(storage,'size',return_value=1): self.assertEqual(self.post('/admin/storage/move').status_code,502)
+            self.assertEqual(app.load_media(1),AUDIO+b'\0'); fake.objects.clear()
+            # A recording deleted while its copy is being sent leaves nothing behind in the bucket.
+            real=storage.put
+            def racing(key,data):
+                real(key,data)
+                if data.endswith(b'\2'): self.post('/recordings/3/delete')
+            with patch.object(storage,'put',racing): self.assertEqual(self.post('/admin/storage/move').headers['Location'],'/admin/storage?moved=2')
+            self.assertEqual(sorted(fake.objects.values()),[AUDIO+b'\0',AUDIO+b'\1'])
+            self.assertIn(b'Every recording is now in your bucket',self.client.get('/admin/storage?moved=2').data)
+            self.assertEqual(app.load_media(2),AUDIO+b'\1'); self.assertEqual(self.client.get('/recordings/1').status_code,302)
+            with closing(app.db()) as c: self.assertEqual(c.execute('SELECT COUNT(*) FROM recording_objects').fetchone()[0],2)
     def test_validation_tool(self):
         import validate
         self.assertEqual(validate.word_error_rate('lock the gate now','lock a gate'),.5)

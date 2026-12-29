@@ -1,4 +1,4 @@
-"""Optional S3-compatible object storage for recordings (Cloudflare R2, AWS S3, Backblaze B2, MinIO).
+"""Optional S3-compatible object storage for recordings and backups (Cloudflare R2, AWS S3, Backblaze B2, MinIO).
 
 Browsers upload and download with short-lived signed links, so large files never pass through the web
 server or Vercel's request limit. The bucket stays private. Without the S3_* settings, recordings are
@@ -8,6 +8,7 @@ import base64
 import hashlib
 import hmac
 import os
+import tempfile
 import time
 import urllib.error
 import urllib.parse
@@ -63,12 +64,20 @@ def sign(method, key='', expires=300, headers=None, query=None, now=None):
     return f'{url.scheme}://{url.netloc}{path}?{encoded}&X-Amz-Signature={digest.hex()}'
 
 
-def call(method, key='', body=None, headers=None, query=None, limit=1024 * 1024, partial=False):
-    """One request from the server. Returns (headers, body). `partial` allows stopping at `limit`."""
+def call(method, key='', body=None, headers=None, query=None, limit=1024 * 1024, partial=False, into=None, timeout=TIMEOUT):
+    """One request from the server. Returns (headers, body). `partial` allows stopping at `limit`; `into` receives the body in pieces."""
     req = urllib.request.Request(sign(method, key, headers=headers, query=query), data=body, method=method,
                                  headers={'Content-Type': 'application/octet-stream', **(headers or {})} if body is not None else headers or {})
     try:
-        with urllib.request.urlopen(req, timeout=TIMEOUT) as response:
+        with urllib.request.urlopen(req, timeout=timeout) as response:
+            if into:
+                total = 0
+                while piece := response.read(1024 * 1024):
+                    total += len(piece)
+                    if total > limit: raise StorageError('The stored file is larger than expected.')
+                    into.write(piece)
+                if total != int(response.headers.get('Content-Length') or total): raise StorageError('The download from recording storage was cut short. Try again.')
+                return response.headers, None
             data = response.read(limit + 1)
             if partial: return response.headers, data[:limit]
             if len(data) > limit: raise StorageError('The stored file is larger than expected.')
@@ -95,6 +104,35 @@ def size(key):
 def get(key, limit): return call('GET', key, limit=limit)[1]
 def head(key, length): return call('GET', key, headers={'range': f'bytes=0-{length - 1}'}, limit=length, partial=True)[1]
 def put(key, data): call('PUT', key, body=data)
+
+
+def put_file(key, stream):
+    """Send an open file without reading it all into memory."""
+    length = stream.seek(0, os.SEEK_END)
+    stream.seek(0)
+    call('PUT', key, body=stream, headers={'content-length': str(length)}, timeout=120)
+
+
+def get_file(key, limit):
+    """Return an open temporary file holding the object."""
+    out = tempfile.TemporaryFile()
+    try:
+        call('GET', key, limit=limit, into=out, timeout=120)
+    except BaseException:
+        out.close()
+        raise
+    out.seek(0)
+    return out
+
+
+def files(prefix):
+    """[(key, size)] for up to 1000 objects."""
+    try:
+        tree = ElementTree.fromstring(call('GET', query={'list-type': '2', 'prefix': prefix})[1])
+        found = [{e.tag.rpartition('}')[2]: e.text for e in item} for item in tree if item.tag.endswith('Contents')]
+        return [(f['Key'], int(f['Size'])) for f in found]
+    except (ElementTree.ParseError, KeyError, TypeError):
+        raise StorageError('Recording storage sent a list this app can\'t read.') from None
 
 
 def delete(key):

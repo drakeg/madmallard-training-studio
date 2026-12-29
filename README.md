@@ -50,7 +50,7 @@ Tests use SQLite. To run them on Postgres, set `DATABASE_URL` to an empty, dispo
 | `ai_drafting.py`, `drafting.py` | AI providers and transcript parsing |
 | `media.py`, `changes.py` | Upload checks and photos, revision comparison |
 | `mailer.py` | Outgoing email over SMTP |
-| `storage.py` | Direct uploads to an S3-compatible bucket |
+| `storage.py` | Recordings and backups in an S3-compatible bucket |
 | `manage.py`, `validate.py` | Password reset command, checks with real models |
 | `backup.py`, `help_center.py` | Backup and restore, in-app help |
 
