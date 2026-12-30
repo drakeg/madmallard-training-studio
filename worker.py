@@ -1,6 +1,6 @@
 """Durable transcription and video queue (SQLite or Postgres); run separately from the web process.
 
-`python worker.py` keeps polling, and sends training reminders if an admin turned them on. `python worker.py --once` empties the queue and exits, which suits a
+`python worker.py` keeps polling, sends training reminders and saves backups if an admin turned them on. `python worker.py --once` empties the queue and exits, which suits a
 hosted database that should be allowed to go idle.
 """
 import sys
@@ -8,7 +8,7 @@ import time
 import secrets
 from contextlib import closing
 import database
-from app import db, load_media, load_snapshot, send_reminders
+from app import db, load_media, load_snapshot, run_scheduled_backup, send_reminders
 from mailer import MailError
 from transcription import transcribe
 from video import render
@@ -81,11 +81,17 @@ def remind():
         if sent: print(f'Sent {sent} training reminder(s).')
 
 
+def back_up():
+    """Save an automatic backup, when one is due. An admin sees any problem on the Backup page."""
+    done = run_scheduled_backup()
+    if done is not None: print('Saved an automatic backup.' if done else 'The automatic backup failed. See the Backup page.', file=sys.stdout if done else sys.stderr)
+
+
 if __name__ == '__main__':
     beat = reminded = 0
     while True:
         if time.time() - reminded >= 3600:
-            remind(); reminded = time.time()
+            remind(); back_up(); reminded = time.time()
         if '--once' not in sys.argv and time.time() - beat >= 60:
             heartbeat(); beat = time.time()
         if not (run_one() or run_video()):

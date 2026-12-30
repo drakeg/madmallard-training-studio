@@ -7,6 +7,12 @@ You get either an email with a link or a temporary password from an admin.
 - **Email link.** Open it, choose a password of at least 12 characters, then sign in. The link works once, for 7 days.
 - **Temporary password.** Sign in with your email and that password, then choose your own. You'll be asked to sign in once more with the new one.
 
+## If you're asked for a code
+
+Some accounts, usually admins, use two-factor sign-in. After your password, open the authenticator app on your phone and enter the 6-digit code. Each code works once and changes every 30 seconds.
+
+Lost your phone? Enter one of your recovery codes instead. Without those, ask an admin to turn off two-factor sign-in for you.
+
 ## Work through your training
 
 **My training** lists every procedure you need for your job. Unfinished ones come first, starting with the earliest due date. **Overdue** means the date has passed; you can still sign off.

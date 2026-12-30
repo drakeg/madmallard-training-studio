@@ -7,6 +7,12 @@ No production release yet. Use semantic versioning from v1.0.0 (see Sprint 9 in 
 
 **To release:** set `VERSION` to `1.0.0`, remove "release candidate" here, merge, then tag that commit `v1.0.0`.
 
+### Added in Sprint 11
+- Two-factor sign-in for admins with any authenticator app, with recovery codes. Optional and off until an admin turns it on.
+- `python manage.py turn-off-two-factor` for a sole admin who lost their phone.
+- Automatic daily or weekly backups to the storage bucket, with old ones cleaned up. Off until an admin turns them on.
+- `vercel.json` adds one daily Vercel cron job. It does nothing while automatic backups are off.
+
 ### Added in Sprint 10
 - Save, list, download, delete and restore full backups in the storage bucket, so Vercel's request limit no longer applies to them.
 - Move recordings from the database to the bucket.

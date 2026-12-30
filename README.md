@@ -11,6 +11,7 @@ Turn the way your best people work into approved procedures that staff read and 
 - **Assign** procedures by job, so people only see what they need, with due dates and email reminders.
 - **Train** staff with their own sign-in and sign-off, and export who has completed what.
 - **Share** a printed handbook, branded PDF checklists, flow diagrams, captioned videos and offline packages.
+- **Protect** the workspace with two-factor sign-in for admins and automatic backups.
 
 ## Quick start
 **Vercel:** import the repository, connect a Neon database under Storage, redeploy, open the site and create your admin account.
@@ -49,9 +50,10 @@ Tests use SQLite. To run them on Postgres, set `DATABASE_URL` to an empty, dispo
 | `worker.py`, `transcription.py` | Background queue |
 | `ai_drafting.py`, `drafting.py` | AI providers and transcript parsing |
 | `media.py`, `changes.py` | Upload checks and photos, revision comparison |
+| `twofactor.py` | Authenticator and recovery codes |
 | `mailer.py` | Outgoing email over SMTP |
 | `storage.py` | Recordings and backups in an S3-compatible bucket |
-| `manage.py`, `validate.py` | Password reset command, checks with real models |
+| `manage.py`, `validate.py` | Commands for locked-out admins, checks with real models |
 | `backup.py`, `help_center.py` | Backup and restore, in-app help |
 
 Project plan: [SPRINTS.md](SPRINTS.md) · [BACKLOG.md](BACKLOG.md) · [RELEASES.md](RELEASES.md) · [CONTRIBUTING.md](CONTRIBUTING.md). Third-party components: [THIRD_PARTY.md](THIRD_PARTY.md). MIT license.
