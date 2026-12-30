@@ -3,7 +3,8 @@
 Recordings in object storage are copied into a backup that includes media, so it can be restored anywhere.
 Without media, the backup keeps their location, which works again on a site using the same bucket.
 
-AI provider keys, email settings, password links, the session secret and login-attempt counters are deliberately left out.
+AI provider keys, email settings, password links, two-factor secrets, the backup schedule, the session secret and
+login-attempt counters are deliberately left out.
 """
 import json
 import re
@@ -23,10 +24,10 @@ SERIAL = ('revisions', 'recordings', 'brands', 'users', 'jobs', 'photos')
 LARGE = {'recordings': 'id', 'videos': 'revision', 'photos': 'id'}  # read one row at a time to limit memory
 MAX_UNPACKED = 700 * 1024 * 1024
 PREFIX = 'backups/'
-STORED = re.compile(r'(\d{8}T\d{6}Z)-(full|light|uploaded)-[0-9a-f]{8}\.zip')
+STORED = re.compile(r'(\d{8}T\d{6}Z)-(full|light|uploaded|auto-full|auto-light)-([0-9a-f]{8})\.zip')
 
 
-def new_name(kind): return f"{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}-{kind}-{secrets.token_hex(4)}.zip"
+def new_name(kind, tag=None): return f"{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}-{kind}-{tag or secrets.token_hex(4)}.zip"
 
 
 def stored():
@@ -36,6 +37,12 @@ def stored():
         match = STORED.fullmatch(key.removeprefix(PREFIX))
         if match: found.append((match[0], match[2], time.strftime('%Y-%m-%d %H:%M', time.strptime(match[1], '%Y%m%dT%H%M%SZ')), size))
     return sorted(found, reverse=True)
+
+
+def clean_up(site, keep):
+    """Delete all but the newest `keep` automatic backups made by this site. Other backups are never touched."""
+    mine = [name for name, kind, _, _ in stored() if kind.startswith('auto-') and STORED.fullmatch(name)[3] == site]
+    for name in mine[keep:]: storage.delete(PREFIX + name)
 
 
 def columns(c, table):
@@ -83,6 +90,9 @@ def create(c, include_media=True):
 
 def restore(c, stream):
     """Replace the whole workspace. The caller owns the transaction, so any error leaves data untouched."""
+    # Two-factor sign-in stays on for people who are both here now and in the backup, matched by email.
+    protected = c.execute('SELECT u.username,t.secret,t.last_step,t.user_id FROM two_factor t JOIN users u ON u.id=t.user_id WHERE t.confirmed=1').fetchall()
+    spare = c.execute('SELECT user_id,code FROM recovery_codes').fetchall()
     try:
         z = zipfile.ZipFile(stream)
         if sum(i.file_size for i in z.infolist()) > MAX_UNPACKED: raise ValueError('This backup is too large to restore here.')
@@ -110,6 +120,14 @@ def restore(c, stream):
     c.execute('DELETE FROM recording_objects WHERE bucket<>?', (storage.bucket(),))  # unreachable from this site
     c.execute('DELETE FROM password_links')  # they point at accounts that may now be someone else's
     c.execute('DELETE FROM reminder_log')
+    c.execute('DELETE FROM two_factor')
+    c.execute('DELETE FROM recovery_codes')
+    for username, secret, step, old in protected:
+        found = c.execute('SELECT id FROM users WHERE username=?', (username,)).fetchone()
+        if not found: continue
+        c.execute('INSERT INTO two_factor VALUES (?,?,1,?)', (found[0], secret, step))
+        for user, code in spare:
+            if user == old: c.execute('INSERT INTO recovery_codes VALUES (?,?)', (found[0], code))
     c.execute('UPDATE users SET version=?', (int(time.time()),))  # ends every signed-in session
     if getattr(c, 'is_postgres', False):
         for table in SERIAL:

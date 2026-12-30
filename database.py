@@ -59,6 +59,11 @@ SCHEMA = [
     'CREATE TABLE IF NOT EXISTS reminder_log (user_id INTEGER PRIMARY KEY, sent_at {bigint} NOT NULL)',
     'CREATE TABLE IF NOT EXISTS mail_config (id INTEGER PRIMARY KEY CHECK(id=1), host TEXT NOT NULL, port INTEGER NOT NULL, username TEXT NOT NULL, password TEXT NOT NULL, sender TEXT NOT NULL, site_url TEXT NOT NULL, auto INTEGER NOT NULL DEFAULT 0)',
     'CREATE TABLE IF NOT EXISTS password_links (token TEXT PRIMARY KEY, user_id INTEGER NOT NULL, expires_at {bigint} NOT NULL)',
+    # Two-factor sign-in. `last_step` stops a code from being used twice.
+    'CREATE TABLE IF NOT EXISTS two_factor (user_id INTEGER PRIMARY KEY, secret TEXT NOT NULL, confirmed INTEGER NOT NULL DEFAULT 0, last_step {bigint} NOT NULL DEFAULT 0)',
+    'CREATE TABLE IF NOT EXISTS recovery_codes (user_id INTEGER NOT NULL, code TEXT NOT NULL, PRIMARY KEY(user_id,code))',
+    # Automatic backups. `site` is part of their file names, so sites sharing a bucket only clean up their own.
+    "CREATE TABLE IF NOT EXISTS backup_schedule (id INTEGER PRIMARY KEY CHECK(id=1), every TEXT NOT NULL, media INTEGER NOT NULL, keep INTEGER NOT NULL, site TEXT NOT NULL, since {bigint} NOT NULL, attempt_at {bigint} NOT NULL DEFAULT 0, saved_at {bigint} NOT NULL DEFAULT 0, error TEXT NOT NULL DEFAULT '')",
     'CREATE TABLE IF NOT EXISTS app_secret (id INTEGER PRIMARY KEY CHECK(id=1), value TEXT NOT NULL)',
 ]
 SQLITE_TYPES = {'pk': 'INTEGER PRIMARY KEY', 'blob': 'BLOB', 'now': 'CURRENT_TIMESTAMP', 'bigint': 'INTEGER'}

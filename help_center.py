@@ -20,7 +20,7 @@ TOPICS = [
     ('troubleshooting', 'Troubleshooting', 0, 'What a message means and how to fix it.'),
 ]
 # Endpoint -> the topic its "Help with this page" link opens
-HELP_FOR = {'index': 'getting-started', 'training': 'staff-guide', 'procedure': 'staff-guide', 'account': 'staff-guide',
+HELP_FOR = {'index': 'getting-started', 'training': 'staff-guide', 'procedure': 'staff-guide', 'account': 'staff-guide', 'two_factor': 'staff-guide',
             'edit_revision': 'writing-procedures', 'recordings': 'recordings-and-ai', 'recording_transcript': 'recordings-and-ai',
             'source_draft': 'recordings-and-ai', 'training_records': 'writing-procedures', 'admin': 'admin-guide', 'people': 'admin-guide',
             'branding': 'admin-guide', 'ai_settings': 'recordings-and-ai', 'jobs': 'admin-guide', 'storage_page': 'deployment', 'backup_page': 'backup-and-restore',

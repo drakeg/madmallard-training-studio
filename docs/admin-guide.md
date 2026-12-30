@@ -7,7 +7,8 @@
 3. Write or import a procedure, then approve it.
 4. In **People**, add your staff.
 5. If people do different work, add **Jobs**.
-6. In **Backup**, download your first backup.
+6. In **Backup**, make your first backup. With recording storage connected, turn on automatic backups too.
+7. In **My account**, set up two-factor sign-in.
 
 The Procedures page lists the steps you still have to do until they're finished.
 
@@ -32,6 +33,21 @@ The Procedures page lists the steps you still have to do until they're finished.
 You can't change your own role or deactivate yourself, so there is always at least one admin.
 
 **Keep two admins.** If the only admin forgets their password, it can only be [reset from the server](deployment.md#reset-a-forgotten-password).
+
+## Two-factor sign-in
+
+Optional, for admin accounts. After the password you also enter a code from your phone, so a stolen password isn't enough to get in. It needs no email, text messages or paid service.
+
+1. Go to **My account → Two-factor sign-in** and enter your password.
+2. Scan the QR code with an authenticator app, such as Google Authenticator, Microsoft Authenticator or 1Password.
+3. Enter the 6-digit code from the app. You're signed out on your other devices.
+4. Save the ten recovery codes somewhere other than that phone. Each one signs you in once.
+
+**New phone.** Turn it off before you switch, then set it up again on the new one.
+
+**Lost phone.** Sign in with a recovery code, then use a second one to turn it off. Or have another admin press **Turn off two-factor** next to your name in People. If you're the only admin, it can be [turned off from the server](deployment.md#turn-off-two-factor-sign-in).
+
+Resetting someone's password doesn't turn it off. Before you turn it off for someone, make sure the request really comes from them. People shows who has it on, and the admin console counts the admins who do. Someone who stops being an admin keeps it until they turn it off.
 
 ## Jobs
 
@@ -76,6 +92,7 @@ Shows whether recordings go to a storage bucket or the database, and checks the 
 
 - Five wrong passwords from one network, or 20 for one account, lock sign-in for 15 minutes. Resetting a person's password clears their account lock.
 - Email links work once, expire, and stop working when a newer one is sent or the account is deactivated. Only a scrambled copy is stored. The email account's own password is stored readable in your database, so use an app password or an account made for this.
+- Five wrong two-factor codes lock code entry for that account for 15 minutes. The key shared with the authenticator app is stored readable in your database, because the site needs it to check codes. Recovery codes are stored only as hashes.
 - Passwords for signing in are stored as one-way hashes. Nobody can read them, including you.
 - Use HTTPS for any site reached over the internet. Vercel does this for you.
 - Don't put guest details, card numbers or alarm codes in procedures. Staff can read every procedure that applies to them.
@@ -84,7 +101,7 @@ Shows whether recordings go to a storage bucket or the database, and checks the 
 
 | When | What |
 |---|---|
-| Weekly in season | Download a backup. Look at training records for overdue and "Updated" |
+| Weekly in season | Make a backup, or check that the automatic one ran. Look at training records for overdue and "Updated" |
 | When someone starts or leaves | Add or deactivate their account |
 | Start of season | Reread every procedure and archive what you no longer do |
 | Before an upgrade | Download a backup |

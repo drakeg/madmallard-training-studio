@@ -4,7 +4,7 @@
 
 One ZIP file with procedures and all revisions, approvals, people, jobs, training records, due dates, branding, transcripts and AI choices. Recordings, rendered videos and step photos are included if you tick the box.
 
-Left out on purpose: AI keys, email settings, password links, signed-in sessions and the login lockout list. AI keys and email settings already on the site stay as they are. On a new site, enter them again. Links sent before a restore stop working, so send those invitations again.
+Left out on purpose: AI keys, email settings, password links, two-factor keys, the automatic backup schedule, signed-in sessions and the login lockout list. AI keys, email settings and the schedule already on the site stay as they are. On a new site, enter them again. Links sent before a restore stop working, so send those invitations again.
 
 The file holds names, email addresses and password hashes. Store it somewhere private.
 
@@ -12,19 +12,34 @@ If you use [recording storage](deployment.md#recording-storage), a backup with r
 
 ## Make a backup
 
-Do it weekly in season and before every upgrade.
+Do it weekly in season and before every upgrade, or turn on [automatic backups](#automatic-backups).
 
-**With [recording storage](deployment.md#recording-storage) connected:** go to **Backup** and press **Save backup**. The file goes to your bucket, so recordings, videos and photos fit even on Vercel. A large library can take a few minutes. Saved backups are listed on the same page, where you can download or delete them. They are never deleted automatically, and they count toward your storage provider's limits. Download a copy regularly, because recordings and backups in one bucket would be lost together.
+**With [recording storage](deployment.md#recording-storage) connected:** go to **Backup** and press **Save backup**. The file goes to your bucket, so recordings, videos and photos fit even on Vercel. A large library can take a few minutes. Saved backups are listed on the same page, where you can download or delete them. Backups you save yourself are never deleted automatically, and they count toward your storage provider's limits. Download a copy regularly, because recordings and backups in one bucket would be lost together.
 
 **Without it:** go to **Backup** and press **Download backup**.
 
 On a hosted Vercel site without recording storage, downloads are limited to about 4 MB, so leave recordings, videos and photos out. Without them, the restored library keeps each transcript but not its audio, and procedures lose their step photos. If even that is too large, use your database provider's own backups. Neon offers point-in-time restore.
+
+## Automatic backups
+
+These need [recording storage](deployment.md#recording-storage). On the **Backup** page, choose every day or every week, how many to keep, and whether to include recordings, videos and photos. Then save.
+
+- **On Vercel** nothing else is needed. Vercel starts them once a day, between 09:00 and 10:00 UTC.
+- **With Docker** the [background worker](deployment.md#background-worker) starts them. Without the worker, use [another scheduler](deployment.md#automatic-backups).
+
+After a backup is safely in the bucket, the oldest automatic ones beyond your limit are deleted. Backups you saved or uploaded are never deleted this way, and neither are those of another site that uses the same bucket.
+
+If a backup fails, nothing is deleted. The Backup page and the admin console say what went wrong, and the next run tries again. Nobody is emailed, so look at the page now and then.
+
+Vercel stops anything that takes longer than its time limit, 5 minutes on the free plan. If a large library doesn't finish, turn off recordings for the automatic backup and save a full one yourself from a computer.
 
 ## Restore
 
 1. Download a backup of the site as it is now, in case you change your mind.
 2. Go to **Backup**, choose the backup, type `REPLACE` and press the button. With recording storage connected, first add a file from your computer with **Upload backup**.
 3. Sign in with an account **from the backup**. Everyone is signed out.
+
+Two-factor sign-in stays on for people whose email is on the site now and in the backup. On a new site, set it up again.
 
 Restoring replaces everything. It doesn't merge. If the file is damaged or has no active admin, the restore stops and nothing changes.
 

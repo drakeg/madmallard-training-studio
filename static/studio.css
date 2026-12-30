@@ -29,3 +29,6 @@ table{border-collapse:collapse;background:#fff;width:100%;font-size:14px}th,td{b
 .records-bar{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:12px;margin-bottom:14px}.records-bar p{margin:0}.mono{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:13px}.cue-sheet:has([name=join]:checked) .cue-text{display:none}
 .register>.filter{padding:16px 16px 0}
 .workspace-grid + .library { margin-top: 2rem; }
+
+/* Two-factor sign-in and automatic backups */
+.narrow{max-width:620px}.account-panel{max-width:850px}.qr{display:block;width:220px;max-width:100%;height:auto;margin:12px 0;border:1px solid var(--line)}.key{font-size:16px;overflow-wrap:anywhere;user-select:all}.narrow ol{padding-left:22px}.narrow ol>li{padding:6px 0}.codes{list-style:none;padding:16px;margin:0 0 14px;display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:8px;border:1px solid var(--line);font-size:17px}.schedule{margin:24px 0}.schedule-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,260px));gap:0 20px}

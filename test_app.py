@@ -12,6 +12,7 @@ import mailer
 import media
 import renderers
 import storage
+import twofactor
 import worker
 AUDIO=b'fLaC-stand-in'  # recognized as a recording; nothing in the tests plays it
 class FakeMail:
@@ -675,7 +676,7 @@ class Workflow(unittest.TestCase):
     def test_stored_backups(self):
         self.approved(); self.post('/recordings',{'recording':(io.BytesIO(AUDIO),'a.wav')})
         ask=lambda url,**data: self.client.post(url,data={'csrf':'test-token',**data},headers={'Accept':'application/json'})
-        names=lambda: re.findall(r'<option value="([^"]+)"',self.client.get('/admin/backup').data.decode())
+        names=lambda: re.findall(r'<option value="([^"]+\.zip)"',self.client.get('/admin/backup').data.decode())
         self.assertEqual(ask('/admin/backups/uploads',size=5).status_code,409)
         with FakeStorage() as fake, patch.dict('os.environ',fake.env):
             fake.objects['backups/notes.txt']=b'x'; self.assertEqual(names(),[])
@@ -700,6 +701,125 @@ class Workflow(unittest.TestCase):
             with closing(app.db()) as c:
                 self.assertEqual(c.execute('SELECT COUNT(*) FROM revisions').fetchone()[0],1)
                 self.assertEqual(bytes(c.execute('SELECT media FROM recordings').fetchone()[0]),AUDIO)
+    def test_scheduled_backups(self):
+        self.approved(); anyone=app.app.test_client(); clock=[(int(app.time.time())//86400+1)*86400+9*3600]  # tomorrow, 09:00 UTC
+        state=lambda: app.backup_state(self.connection())
+        settings=lambda **data: self.post('/admin/backup/schedule',{'every':'day','keep':'2','media':'1',**data}).status_code
+        self.assertEqual(settings(),409); self.assertEqual(anyone.get('/tasks/backup').json,{'status':'ok'})
+        self.assertEqual(self.member('editor').post('/admin/backup/schedule',data={'csrf':'test-token','every':'off'}).status_code,403)
+        with FakeStorage() as fake, patch.dict('os.environ',fake.env), patch.object(app.time,'time',lambda: clock[0]):
+            autos=lambda: sorted(k for k in fake.objects if '-auto-' in k)
+            tick=lambda days=0,seconds=0: (clock.__setitem__(0,clock[0]+days*86400+seconds),stamps.__setitem__(0,stamps[0]+1),anyone.get('/tasks/backup'))[-1]
+            stamps=[0]; self.enterContext(patch.object(app.backup.time,'gmtime',lambda now=None,real=app.time.gmtime: real(clock[0] if now is None else now)))
+            for bad in ({'every':'hourly'},{'keep':'0'},{'keep':'61'},{'keep':'x'}): self.assertEqual(settings(**bad),400)
+            tick(); self.assertEqual(autos(),[]); self.assertEqual(settings(),302)
+            self.post('/admin/backup',{'to':'storage'}); other=f"backups/{app.backup.new_name('auto-full','0'*8)}"; fake.objects[other]=b'another site'
+            mine=lambda: [k for k in autos() if k!=other]
+            response=tick(); self.assertEqual((response.status_code,response.json),(200,{'status':'ok'})); self.assertNotIn('Set-Cookie',response.headers); self.assertEqual(len(mine()),1)
+            tick(seconds=7200); self.assertEqual(len(mine()),1)  # already done today
+            tick(seconds=-10800+86400); self.assertEqual(len(mine()),2)  # an hour earlier the next day still counts
+            first=mine()[0]; tick(1); self.assertEqual(len(mine()),2); self.assertNotIn(first,fake.objects)
+            self.assertIn(other,fake.objects); self.assertTrue(any('-light-' in k and '-auto-' not in k for k in fake.objects))  # other sites' and manual backups stay
+            page=self.client.get('/admin/backup').data; self.assertIn(b'Last saved',page); self.assertIn(b'Automatic, with recordings',page)
+            # A failure deletes nothing, is shown to admins, and is retried no sooner than an hour later.
+            kept=mine(); fake.down=True; self.assertEqual(tick(1).status_code,500); self.assertIn('503',state()['problem']); fake.down=False
+            self.assertEqual(mine(),kept); self.assertIn(b'need attention',self.client.get('/admin').data)
+            tick(seconds=600); self.assertEqual(mine(),kept); tick(seconds=3600); self.assertNotEqual(mine(),kept); self.assertIsNone(state()['problem'])
+            with patch.object(storage,'delete',side_effect=storage.StorageError('No.')): self.assertEqual(tick(1).status_code,200)
+            self.assertIn('could not be deleted',state()['problem']); self.assertEqual(len(mine()),3); tick(1); self.assertEqual(len(mine()),2)
+            # Killed part way: nothing recorded, so say so once it can no longer be running.
+            with patch.object(app.backup,'create',side_effect=SystemExit), self.assertRaises(SystemExit): clock[0]+=86400; app.run_scheduled_backup()
+            self.assertTrue(state()['running']); clock[0]+=3601; self.assertIn("didn't finish",state()['problem']); worker.back_up(); self.assertIsNone(state()['problem'])
+            settings(every='week',media=''); kept=mine(); tick(6); self.assertEqual(mine(),kept); self.assertIsNone(state()['problem']); tick(1); self.assertIn('-auto-light-',mine()[-1])
+            clock[0]+=10*86400; self.assertIn('lately',state()['problem'])
+            with patch.dict('os.environ',{'CRON_SECRET':'s3cret'}):
+                kept=mine(); self.assertEqual(anyone.get('/tasks/backup').status_code,401); self.assertEqual(mine(),kept)
+                self.assertEqual(anyone.get('/tasks/backup',headers={'Authorization':'Bearer s3cret'}).status_code,200); self.assertNotEqual(mine(),kept)
+            # The schedule belongs to the site: a restore neither changes it nor carries it elsewhere.
+            newest=mine()[-1]; self.assertNotIn(b'backup_schedule',zipfile.ZipFile(io.BytesIO(fake.objects[newest])).read('backup.json'))
+            self.assertEqual(self.post('/admin/restore',{'stored':newest.removeprefix('backups/'),'confirm':'REPLACE'}).status_code,302); self.assertTrue(state()['on'])
+            self.client=self.member('admin','second'); settings(every='off'); kept=mine(); tick(9); self.assertEqual(mine(),kept)
+    def test_schedule_runs_once(self):
+        with FakeStorage() as fake, patch.dict('os.environ',fake.env):
+            self.post('/admin/backup/schedule',{'every':'day','keep':'5'}); results=[]
+            threads=[threading.Thread(target=lambda: results.append(app.run_scheduled_backup())) for _ in range(5)]
+            for t in threads: t.start()
+            for t in threads: t.join()
+            self.assertEqual(sorted(map(str,results)),['None']*4+['True']); self.assertEqual(len(fake.objects),1)
+    def test_vercel_schedule(self):
+        cron,=json.loads(Path('vercel.json').read_text())['crons']; self.assertEqual(app.app.test_client().get(cron['path']).status_code,200)
+        self.assertRegex(cron['schedule'],r'^\d+ \d+ \* \* \*$')  # Vercel's free plan refuses anything more frequent than daily
+    def connection(self):
+        c=app.db(); self.addCleanup(c.close); return c
+    def test_two_factor_codes(self):
+        import base64
+        secret=base64.b32encode(b'12345678901234567890').decode()  # RFC 6238, appendix B
+        for now,code in ((59,'287082'),(1111111109,'081804'),(1234567890,'005924'),(20000000000,'353130')):
+            self.assertEqual(twofactor.match(secret,code[:3]+' '+code[3:],now=now),now//30)
+            self.assertIsNone(twofactor.match(secret,code,after=now//30,now=now)); self.assertIsNone(twofactor.match(secret,code,now=now+90))
+        for bad in ('','28708','\u0662\u0668\u0667\u0660\u0668\u0662'): self.assertIsNone(twofactor.match(secret,bad,now=59))
+        uri=twofactor.setup_uri(secret,'Juniper: Academy & Co','a+b@example.com'); self.assertTrue(uri.startswith('otpauth://totp/Juniper%20%20Academy%20%26%20Co%3Aa%2Bb%40example.com?secret=')); self.assertIn('<svg',twofactor.qr_svg(uri))
+    def test_two_factor(self):
+        token=self.setup_owner(); owner=self.client; password='long-password-123'; steps=[60_000_000]
+        self.enterContext(patch.object(twofactor.time,'time',lambda: steps[0]*30))
+        def row(sql='SELECT secret FROM two_factor'):
+            with closing(app.db()) as c: return c.execute(sql).fetchone()
+        def code(): steps[0]+=1; return twofactor.code_at(row()[0],steps[0])
+        def send(client,url,**data):
+            client.get('/login'); client.get('/account')
+            with client.session_transaction() as s: t=s['csrf']
+            return client.post(url,data={'csrf':t,**data})
+        def sign_in(client): return send(client,'/login',username='owner@example.com',password=password)
+        self.login(owner,token); laptop=app.app.test_client(); self.assertEqual(sign_in(laptop).headers['Location'],'/')
+        url='/account/two-factor'; self.assertEqual(self.member('editor').get(url).status_code,403)
+        self.assertIn(b'Off.',owner.get('/account').data); self.assertEqual(send(owner,url,action='start',password='nope').status_code,400); self.assertEqual(send(owner,url,action='confirm',code='1').status_code,409)
+        page=send(owner,url,action='start',password=password); self.assertIn(b'class="qr"',page.data); self.assertEqual(page.headers['Cache-Control'],'no-store')
+        self.assertEqual(send(app.app.test_client(),'/login',username='owner@example.com',password=password).headers['Location'],'/')  # not on until a code is accepted
+        self.assertEqual(send(owner,url,action='confirm',code='000000x').status_code,400)
+        page=send(owner,url,action='confirm',code=code()); recovery=re.findall(r'<code>([\w-]{14})</code>',page.data.decode()); self.assertEqual(len(set(recovery)),10)
+        self.assertEqual(owner.get('/').status_code,200); self.assertEqual(laptop.get('/').status_code,302)  # other devices are signed out
+        stored=[h for (h,) in self.connection().execute('SELECT code FROM recovery_codes').fetchall()]; self.assertFalse(set(recovery)&set(stored))
+        # The password alone opens nothing.
+        phone=app.app.test_client(); self.assertEqual(sign_in(phone).headers['Location'],'/login/code'); self.assertEqual(phone.get('/').headers['Location'],'/login'); self.assertEqual(phone.get('/admin').status_code,302)
+        self.assertEqual(phone.get('/login/code').status_code,200); self.assertEqual(send(phone,'/login/code',code='abc').status_code,401)
+        used=code(); self.assertEqual(send(phone,'/login/code',code=used).headers['Location'],'/'); self.assertEqual(phone.get('/admin').status_code,200)
+        other=app.app.test_client(); sign_in(other); self.assertEqual(send(other,'/login/code',code=used).status_code,401)  # a code works once
+        self.assertEqual(send(other,'/login/code',code=recovery[0].upper().replace('-',' ')).headers['Location'],'/')
+        other=app.app.test_client(); sign_in(other); self.assertEqual(send(other,'/login/code',code=recovery[0]).status_code,401)
+        # Wrong codes lock, and signing in with the password again doesn't lift that.
+        for _ in range(4): send(other,'/login/code',code='1')
+        sign_in(other); self.assertEqual(send(other,'/login/code',code=code()).status_code,429)
+        with closing(app.db()) as c, c: c.execute('DELETE FROM login_attempts')
+        self.assertEqual(send(other,'/login/code',code=code()).status_code,302)
+        # Waiting too long, or an account change in between, means starting over.
+        late=app.app.test_client(); sign_in(late)
+        with late.session_transaction() as s: s['pending_at']-=601
+        self.assertEqual(late.get('/login/code').headers['Location'],'/login'); self.assertEqual(app.app.test_client().get('/login/code').headers['Location'],'/login')
+        self.assertEqual(send(owner,url,action='codes',password=password,code='bad').status_code,400)
+        self.assertEqual(len(re.findall(r'<code>[\w-]{14}</code>',send(owner,url,action='codes',password=password,code=code()).data.decode())),10); self.assertIn(b'<strong>10</strong>',owner.get(url).data)
+        # Backups leave secrets out; restoring keeps it on for the same email, even if the account's number changed.
+        with send(owner,'/admin/backup') as response: data=response.data
+        body=zipfile.ZipFile(io.BytesIO(data)).read('backup.json'); self.assertNotIn(row()[0].encode(),body); self.assertNotIn(b'recovery_codes',body)
+        with closing(app.db()) as c, c: c.execute('UPDATE two_factor SET user_id=999'); c.execute('UPDATE recovery_codes SET user_id=999'); c.execute("UPDATE users SET id=999 WHERE username='owner@example.com'")
+        with closing(app.db()) as c, c: database.begin_write(c); app.backup.restore(c,io.BytesIO(data))
+        self.assertNotEqual(row('SELECT user_id FROM two_factor')[0],999); self.assertEqual(row('SELECT COUNT(*) FROM recovery_codes r JOIN two_factor t ON t.user_id=r.user_id')[0],10)
+        fresh=app.app.test_client(); sign_in(fresh); self.assertEqual(send(fresh,'/login/code',code=code()).status_code,302)
+        self.assertEqual(send(fresh,url,action='off',password=password,code=code()).headers['Location'],'/account'); self.assertEqual(fresh.get('/account').status_code,200); self.assertIsNone(row())
+    def test_two_factor_lost_phone(self):
+        import manage
+        with closing(app.db()) as c, c:
+            other=c.execute("INSERT INTO users(username,name,password_hash,role) VALUES ('lost@example.com','Lost',?,'admin') RETURNING id",(app.generate_password_hash('long-password-123'),)).fetchone()[0]
+        def turn_on():
+            with closing(app.db()) as c, c: c.execute('INSERT INTO two_factor VALUES (?,?,1,0)',(other,twofactor.new_secret())); twofactor.replace_recovery_codes(c,other)
+        left=lambda: self.connection().execute('SELECT (SELECT COUNT(*) FROM two_factor)+(SELECT COUNT(*) FROM recovery_codes)').fetchone()[0]
+        turn_on(); page=self.client.get('/admin/people').data; self.assertIn(b'Two-factor sign-in on',page); self.assertIn(b'1 of 2',self.client.get('/admin').data)
+        self.post('/admin/people',{'action':'reset','user':other}); self.assertEqual(left(),11)  # a new password doesn't remove it
+        self.assertTrue(manage.reset_password('lost@example.com')[1])
+        self.assertEqual(self.member('editor').post('/admin/people',data={'csrf':'test-token','action':'two_factor_off','user':other}).status_code,403)
+        self.assertEqual(self.post('/admin/people',{'action':'two_factor_off','user':other}).status_code,302); self.assertEqual(left(),0)
+        turn_on(); manage.turn_off_two_factor('Lost@example.com'); self.assertEqual(left(),0)
+        for email in ('lost@example.com','nobody@example.com'):
+            with self.assertRaises(SystemExit): manage.turn_off_two_factor(email)
     def test_move_recordings(self):
         for n in range(3): self.post('/recordings',{'recording':(io.BytesIO(AUDIO+bytes([n])),f'{n}.wav')})
         self.post('/transcripts',{'name':'Words only','transcript':'Check booking'})
@@ -916,7 +1036,7 @@ class Workflow(unittest.TestCase):
         """Data written before this release, without its tables, still works everywhere."""
         self.approved(); self.post('/revisions/1/edit',{'title':'Arrival','step':['A','B']}); self.post('/approve/2')
         with closing(app.db()) as c, c:
-            for table in ('photos','revision_photos','training_due','job_dates','reminder_log','mail_config','password_links'): c.execute(f'DROP TABLE {table}')
+            for table in ('photos','revision_photos','training_due','job_dates','reminder_log','mail_config','password_links','two_factor','recovery_codes','backup_schedule'): c.execute(f'DROP TABLE {table}')
         with patch.object(app.backup,'TABLES',[t for t in app.backup.TABLES if t not in ('photos','revision_photos','training_due','job_dates')]), closing(database.PostgresConnection(database.database_url()) if database.database_url() else database.sqlite3.connect(app.DB)) as c:
             with app.backup.create(c) as old: data=old.read()
         database._pg_ready.clear()
@@ -932,7 +1052,7 @@ class Workflow(unittest.TestCase):
         self.post('/samples'); self.post('/approve/1'); staff=self.member('staff')
         body=lambda page: re.sub(r'<footer>.*?</footer>','',page.get_data(as_text=True))
         pages=[app.app.test_client().get('/login')]+[staff.get(u) for u in ('/','/procedures/1','/account','/help','/missing')]+[staff.get('/help/'+s) for s in ('getting-started','staff-guide','troubleshooting')]
-        pages+=[self.client.get(u) for u in ('/','/recordings','/training/records','/admin','/admin/people','/admin/jobs','/admin/email','/admin/backup','/admin/storage','/settings/ai','/branding','/revisions/2/edit')]
+        pages+=[self.client.get(u) for u in ('/','/recordings','/training/records','/admin','/admin/people','/admin/jobs','/admin/email','/admin/backup','/admin/storage','/settings/ai','/branding','/revisions/2/edit','/account/two-factor')]
         for page in pages:
             text=body(page); self.assertIn('Juniper Academy',text); self.assertIn('--accent:#5b2a4e',text); self.assertIn('/brand/2/logo',text); self.assertIsNone(marks.search(text),page.request.path)
         with closing(app.db()) as c: snap=app.load_snapshot(c,1)

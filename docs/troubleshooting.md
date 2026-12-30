@@ -16,6 +16,10 @@
 
 **The only admin forgot their password.** Whoever runs the server can reset it with [one command](deployment.md#reset-a-forgotten-password).
 
+**"That code didn't work."** Codes work once, so wait for the next one. If every code is refused, turn on automatic date and time on your phone.
+
+**Lost the phone with the authenticator app.** Enter a recovery code, or ask another admin to turn off two-factor sign-in for you. A sole admin can have it [turned off from the server](deployment.md#turn-off-two-factor-sign-in).
+
 ## Procedures
 
 **Staff can't see a procedure.** It hasn't been approved, it's archived, or it belongs to a job they don't have. Check its label in the register and the Jobs page.
@@ -37,6 +41,12 @@
 **"The mail server could not be reached."** Check the server name and port. Hosts such as Vercel block port 25; use 587 or 465.
 
 **Automatic reminders don't go out.** They need the background worker, a due date on the procedure, and the box ticked under Email.
+
+## Automatic backups
+
+**"No automatic backup has run lately."** Nothing is starting them. With Docker, start the background worker. On Vercel, check that the project's Cron Jobs list shows `/tasks/backup`, and that the site has been deployed to production since it was added.
+
+**"The last automatic backup started but didn't finish."** It probably ran into the server's time limit. Leave recordings, videos and photos out of the automatic backup, and save a full one yourself now and then.
 
 ## Recordings and AI
 

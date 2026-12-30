@@ -8,6 +8,7 @@ services:
     environment:
       TRAINING_SECRET: ${TRAINING_SECRET:-}
       DATABASE_URL: ${DATABASE_URL:-}
+      CRON_SECRET: ${CRON_SECRET:-}
       OLLAMA_URL: ${OLLAMA_URL:-http://host.docker.internal:11434}
       S3_ENDPOINT: ${S3_ENDPOINT:-}
       S3_BUCKET: ${S3_BUCKET:-}

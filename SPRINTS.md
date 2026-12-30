@@ -35,7 +35,8 @@ The story names who it is for, has acceptance criteria someone else could check,
 | 7 | Backup, restore and in-app documentation | Merged in PR #27 |
 | 8 | Pilot readiness | Merged in PR #28; three checks still need the owner |
 | 9 | Pilot and paid launch | Launch readiness merged in PR #29; the pilot itself needs a park |
-| 10 | Hosted backups without the size limit | In review |
+| 10 | Hosted backups without the size limit | Merged in PR #30 |
+| 11 | Safer admin accounts and automatic backups | In review |
 
 ## Sprint 4: Staff accounts, roles and sign-off (merged)
 **Goal:** every person signs in as themselves, and a manager can prove who has read what.
@@ -102,7 +103,7 @@ Everything that doesn't need a real park, plus the P1 backlog items a pilot is m
 - Tag v1.0.0. (S)
 - The three Sprint 8 checks at the top of [BACKLOG.md](BACKLOG.md).
 
-## Sprint 10: Hosted backups (in review)
+## Sprint 10: Hosted backups (merged)
 **Goal:** a park on Vercel can back up and restore everything, not just the text.
 
 - As an admin I can save a full backup to the bucket and restore from it. *Accept: larger than 4.5 MB in both directions; a damaged file changes nothing; backups are still listed after losing the database.* (L) Done.
@@ -110,6 +111,16 @@ Everything that doesn't need a real park, plus the P1 backlog items a pilot is m
 - As an admin I can move older recordings out of the database. *Accept: each is checked in the bucket before it is removed; safe to stop and continue.* (M) Done.
 
 Tried in a browser against a local S3 server and Postgres with an 18 MB backup, including by keyboard and at 390 px. Not yet tried with a real bucket on Vercel.
+
+## Sprint 11: Safer admin accounts and automatic backups (in review)
+**Goal:** a stolen admin password isn't enough to get in, and a forgotten backup doesn't cost a park its records.
+
+- As an admin I can add a phone code to my sign-in. *Accept: the password alone opens nothing; each code works once; wrong codes lock; no paid service.* (L) Done.
+- As an admin who lost a phone I can get back in. *Accept: recovery codes, another admin, or a server command; a password reset alone doesn't remove the protection.* (M) Done.
+- As an admin I can have backups saved daily or weekly. *Accept: works on Vercel's free plan and with the Docker worker; two runs at once save one backup; failures are shown in the app.* (L) Done.
+- As an admin I choose how many automatic backups to keep. *Accept: deletes only after a new one is safely stored; never touches manual or uploaded backups or another site's.* (M) Done.
+
+Tried in a browser on Postgres with a local S3 server: scanning the QR code, signing in with an app code and a recovery code by keyboard, and a scheduled run, at 1280 and 390 px. Not yet tried with a real phone app, a real bucket or Vercel's own scheduler.
 
 ## Risks
 

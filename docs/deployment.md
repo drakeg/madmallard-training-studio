@@ -68,6 +68,16 @@ Open <http://localhost:8098> and create your admin account. Data is kept in the 
 
 By default only this computer can open the site. To let others on your network in, copy `.env.example` to `.env`, set `BIND_ADDRESS=0.0.0.0` and start it again. Put an HTTPS reverse proxy in front before using it beyond a network you trust.
 
+## Automatic backups
+
+With recording storage connected, turn them on under **Backup**. See [Automatic backups](backup-and-restore.md#automatic-backups).
+
+- **Vercel** calls `/tasks/backup` once a day, as set in `vercel.json`. This works on the free plan, for the production site only.
+- **The background worker** checks every hour. `--once` checks once.
+- **Without either**, have any scheduler open that address daily, for example with cron: `0 9 * * * curl -fsS http://localhost:8098/tasks/backup`
+
+The address needs no sign-in. It only saves a backup that is already due, at most one attempt an hour, and reveals nothing about the site. To close it to others anyway, set `CRON_SECRET` to a long random value and redeploy. Vercel then sends it by itself; other schedulers must send the header `Authorization: Bearer` followed by the value.
+
 ## Settings
 
 All are optional and set as environment variables, or in `.env` for Docker.
@@ -80,13 +90,14 @@ All are optional and set as environment variables, or in `.env` for Docker.
 | `PORT`, `BIND_ADDRESS` | Where Docker listens. Default `127.0.0.1:8098` |
 | `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY` | AI keys, instead of saving them in AI settings. In Docker, add them to `compose.yaml` |
 | `OLLAMA_URL` | Address of Ollama |
+| `CRON_SECRET` | Optional password for [`/tasks/backup`](#automatic-backups) |
 | `S3_ENDPOINT`, `S3_BUCKET`, `S3_REGION`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` | [Recording storage](#recording-storage) |
 | `WHISPER_MODELS_DIR`, `WHISPER_MODEL_FILE` | Folder and file name of the speech model for the Docker worker |
 | `WHISPER_MODEL`, `WHISPER_BIN`, `FFMPEG_BIN` | Paths used when running the worker without Docker |
 
 ## Background worker
 
-The worker is a separate program that transcribes recordings, makes videos and sends automatic reminders. The rest of the site works without it.
+The worker is a separate program that transcribes recordings, makes videos, sends automatic reminders and saves automatic backups. The rest of the site works without it.
 
 ### Start it with Docker
 
@@ -103,7 +114,7 @@ Vercel can't run the worker, but a computer of yours can do the work for the hos
 docker compose --profile transcription run --rm worker python worker.py --once
 ```
 
-`--once` empties the queue, sends any automatic reminders that are due and exits, which lets Neon go idle and saves its free compute hours. With `DATABASE_URL` set, the local copy of the site uses the hosted database too, so take care which one you're editing. To have reminders go out daily, run this command from a scheduled job on that computer.
+`--once` empties the queue, sends any automatic reminders and saves any automatic backup that are due, and exits, which lets Neon go idle and saves its free compute hours. With `DATABASE_URL` set, the local copy of the site uses the hosted database too, so take care which one you're editing. To have reminders go out daily, run this command from a scheduled job on that computer.
 
 ### Run it without Docker
 
@@ -126,6 +137,16 @@ docker compose run --rm studio python manage.py reset-password you@example.com
 ```
 
 Without Docker, run `python manage.py reset-password you@example.com` with the same database settings as the site. The command says which database it changed. There is deliberately no web page for this.
+
+## Turn off two-factor sign-in
+
+If the only admin lost both their phone and their recovery codes, use the same commands with `turn-off-two-factor` in place of `reset-password`:
+
+```
+docker compose exec studio python manage.py turn-off-two-factor you@example.com
+```
+
+The password stays the same. Set it up again under My account.
 
 ## Check speech and AI models
 
