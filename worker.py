@@ -8,8 +8,7 @@ import time
 import secrets
 from contextlib import closing
 import database
-from app import db, load_media, load_snapshot, run_scheduled_backup, send_reminders
-from mailer import MailError
+from app import db, load_media, load_snapshot, run_scheduled_backup, run_scheduled_reminders
 from transcription import transcribe
 from video import render
 
@@ -75,14 +74,13 @@ def heartbeat():
 
 def remind():
     """Automatic training reminders, when an admin has turned them on."""
-    try: sent = send_reminders(auto=True)[0]
-    except MailError as exc: print(f'Reminders not sent: {exc}', file=sys.stderr)
-    else:
-        if sent: print(f'Sent {sent} training reminder(s).')
+    sent, problem = run_scheduled_reminders() or (0, '')
+    if problem: print(f'Reminders not sent: {problem}', file=sys.stderr)
+    if sent: print(f'Sent {sent} training reminder(s).')
 
 
 def back_up():
-    """Save an automatic backup, when one is due. An admin sees any problem on the Backup page."""
+    """Save an automatic backup, when one is due. Admins are emailed about a problem and see it on the Backup page."""
     done = run_scheduled_backup()
     if done is not None: print('Saved an automatic backup.' if done else 'The automatic backup failed. See the Backup page.', file=sys.stdout if done else sys.stderr)
 

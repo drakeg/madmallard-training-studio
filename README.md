@@ -11,7 +11,7 @@ Turn the way your best people work into approved procedures that staff read and 
 - **Assign** procedures by job, so people only see what they need, with due dates and email reminders.
 - **Train** staff with their own sign-in and sign-off, and export who has completed what.
 - **Share** a printed handbook, branded PDF checklists, flow diagrams, captioned videos and offline packages.
-- **Protect** the workspace with two-factor sign-in for admins and automatic backups.
+- **Protect** the workspace with two-factor sign-in, optional or required for admins, and automatic backups that email you when one fails.
 
 ## Quick start
 **Vercel:** import the repository, connect a Neon database under Storage, redeploy, open the site and create your admin account.

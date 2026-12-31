@@ -739,6 +739,85 @@ class Workflow(unittest.TestCase):
             newest=mine()[-1]; self.assertNotIn(b'backup_schedule',zipfile.ZipFile(io.BytesIO(fake.objects[newest])).read('backup.json'))
             self.assertEqual(self.post('/admin/restore',{'stored':newest.removeprefix('backups/'),'confirm':'REPLACE'}).status_code,302); self.assertTrue(state()['on'])
             self.client=self.member('admin','second'); settings(every='off'); kept=mine(); tick(9); self.assertEqual(mine(),kept)
+    def test_backup_alerts(self):
+        self.approved(); self.member('admin','second'); self.member('editor'); clock=[(int(app.time.time())//86400+1)*86400+14*3600]; mail=FakeMail()
+        with closing(app.db()) as c, c: c.execute("INSERT INTO users(username,name,password_hash,role,active) VALUES ('gone@example.com','Gone','x','admin',0)")
+        with FakeStorage() as fake, patch.dict('os.environ',fake.env), patch.object(mailer,'connect',mail.connect), patch.object(app.time,'time',lambda: clock[0]):
+            def run(days=1): clock[0]+=int(days*86400); return app.run_scheduled_backup()
+            def sent(): found=[(m['To'],m['Subject'],m.get_content()) for m in mail.sent]; mail.sent.clear(); return found
+            self.post('/admin/backup/schedule',{'every':'day','keep':'5'}); self.assertIn(b'Connect email',self.client.get('/admin/backup').data)
+            fake.down=True; self.assertFalse(run()); self.assertEqual(sent(),[])  # no mail account: nothing to send with, and no error
+            self.mail_setup(); self.assertIn(b'every admin gets an email',self.client.get('/admin/backup').data)
+            mail.down=True; self.assertFalse(run()); mail.down=False  # mail was down too, so the next run tries again
+            self.assertFalse(run()); messages=sent(); self.assertEqual({m[0] for m in messages},{'admin@example.com','second@example.com'})
+            self.assertIn('backup failed',messages[0][1]); self.assertIn('503',messages[0][2]); self.assertIn('none yet',messages[0][2]); self.assertIn('https://park.example.com/admin/backup',messages[0][2]); self.assertNotIn('test-secret-key',messages[0][2])
+            for _ in range(6): self.assertFalse(run())
+            self.assertFalse(run(1/12)); self.assertEqual(sent(),[]); self.assertFalse(run()); self.assertEqual(len(sent()),2)  # once a week while it lasts
+            fake.down=False; self.assertTrue(run()); self.assertEqual(sent(),[]); fake.down=True; self.assertFalse(run()); self.assertEqual(len(sent()),2)  # a new problem is news
+            fake.down=False; self.assertTrue(run())
+            with patch.object(storage,'delete',side_effect=storage.StorageError('No.')), patch.object(app.backup,'stored',return_value=[(app.backup.new_name('auto-light',self.connection().execute('SELECT site FROM backup_schedule').fetchone()[0]),'auto-light','',1)]*9): self.assertTrue(run())
+            self.assertIn('need attention',sent()[0][1]); self.assertTrue(run())
+            # A run that was cut off can't report itself, so the next one does, before it risks the same.
+            with patch.object(app.backup,'create',side_effect=SystemExit):
+                for _ in range(2):
+                    with self.assertRaises(SystemExit): run()
+            self.assertIn("didn't finish",sent()[0][2]); self.assertTrue(run()); self.assertEqual(sent(),[])
+            # Turning it off after a failure and on again isn't an unfinished run.
+            fake.down=True; run(); sent(); self.post('/admin/backup/schedule',{'every':'off'}); self.post('/admin/backup/schedule',{'every':'day','keep':'5'})
+            self.assertIsNone(app.backup_state(self.connection())['problem']); fake.down=False; self.assertTrue(run()); self.assertEqual(sent(),[])
+    def test_daily_reminders(self):
+        self.approved(); self.member('staff','sam'); self.post('/training/1/complete'); self.post('/procedures/1/due',{'days':'2'})
+        anyone=app.app.test_client(); mail=FakeMail(); clock=[int(app.time.time())]; url='/tasks/daily'
+        with patch.object(mailer,'connect',mail.connect), patch.object(app.time,'time',lambda: clock[0]):
+            self.assertEqual(anyone.get(url).json,{'status':'ok'}); self.mail_setup(); anyone.get(url); self.assertEqual(mail.connections,0)  # off until an admin ticks the box
+            self.mail_setup(auto='1'); mail.down=True; response=anyone.get(url); self.assertEqual((response.status_code,response.json),(500,{'status':'failed'}))
+            self.assertIn(b"reminders weren't sent",self.client.get('/admin/email').data); self.assertIn(b'reminders need attention',self.client.get('/admin').data)
+            for _ in range(5): anyone.get(url)
+            self.assertEqual(mail.connections,1)  # strangers can't hammer the mail server
+            mail.down=False; clock[0]+=3600
+            with patch.dict('os.environ',{'CRON_SECRET':'s3cret'}): self.assertEqual(anyone.get(url).status_code,401); self.assertEqual(mail.sent,[])
+            with patch.object(app,'run_scheduled_backup',return_value=False): self.assertEqual(anyone.get(url).status_code,500)  # one failing doesn't stop the other
+            self.assertEqual([m['To'] for m in mail.sent],['sam@example.com']); self.assertNotIn(b'need attention',self.client.get('/admin').data)
+            clock[0]+=86400; self.assertEqual(anyone.get('/tasks/backup').status_code,200); self.assertEqual(len(mail.sent),1)  # every three days at most
+            clock[0]+=2*86400; anyone.get('/tasks/backup'); self.assertEqual(len(mail.sent),2)
+            clock[0]+=4*86400
+            with patch.object(app,'send_reminders',side_effect=RuntimeError('x')), self.assertLogs(app.app.logger,'ERROR'): self.assertEqual(anyone.get(url).status_code,500)
+    def test_require_two_factor(self):
+        second,editor=self.member('admin','second'),self.member('editor'); rule='/admin/people/two-factor'
+        send=lambda client,url,**data: client.post(url,data={'csrf':'test-token',**data})
+        self.assertEqual(send(self.client,rule,require='1').status_code,409); self.assertEqual(second.get('/admin').status_code,200)
+        with closing(app.db()) as c, c: c.execute('INSERT INTO two_factor VALUES (?,?,1,0)',(self.user_id('admin'),twofactor.new_secret()))
+        self.assertIn(b"1 admin doesn&#39;t have it yet",self.client.get('/admin/people').data); self.assertEqual(send(self.client,rule,require='x').status_code,400); self.assertEqual(send(self.client,rule,require='1').status_code,302)
+        self.assertIn(b'not set up',self.client.get('/admin/people').data); self.assertEqual(self.client.get('/admin').status_code,200); self.assertEqual(editor.get('/').status_code,200)
+        # Someone already signed in is held at the setup page, for reading and for changing things.
+        setup='/account/two-factor'
+        for url in ('/','/admin','/training','/admin/people','/help'): self.assertEqual(second.get(url).headers['Location'],setup,url)
+        self.assertEqual(send(second,rule,require='0').headers['Location'],setup); self.assertEqual(send(second,'/draft',title='x',steps='y').headers['Location'],setup)
+        self.assertEqual(self.connection().execute('SELECT (SELECT COUNT(*) FROM revisions)+(SELECT admin_two_factor FROM sign_in_rules)').fetchone()[0],1)
+        page=second.get(setup).data; self.assertIn(b'Set it up to continue',page); self.assertNotIn(b'Admin console',page); self.assertEqual(second.get('/account').status_code,200)
+        with closing(app.db()) as c, c: c.execute('UPDATE users SET password_hash=? WHERE username=?',(app.generate_password_hash('long-password-123'),'second@example.com'))
+        send(second,setup,action='start',password='long-password-123'); steps=[60_000_000]
+        self.enterContext(patch.object(twofactor.time,'time',lambda: steps[0]*30))
+        def code():
+            steps[0]+=1
+            with closing(app.db()) as c: return twofactor.code_at(c.execute('SELECT secret FROM two_factor WHERE user_id=?',(self.user_id('second'),)).fetchone()[0],steps[0])
+        page=send(second,setup,action='confirm',code=code()); self.assertIn(b'recovery codes',page.data); self.assertIn(b'Admin console',page.data); self.assertEqual(second.get('/admin').status_code,200)
+        # A new phone means disconnecting and setting up again, with nothing else open in between.
+        self.assertIn(b'Move to a new phone',second.get(setup).data); self.assertEqual(send(second,setup,action='off',password='long-password-123',code=code()).headers['Location'],setup); self.assertEqual(second.get('/admin').headers['Location'],setup)
+        # New admins and promoted people are covered; a temporary password still comes first.
+        with closing(app.db()) as c, c: c.execute("UPDATE users SET role='admin',must_change=1 WHERE username='editor@example.com'")
+        self.assertEqual(editor.get('/').headers['Location'],'/account')
+        with closing(app.db()) as c, c: c.execute("UPDATE users SET must_change=0 WHERE username='editor@example.com'")
+        self.assertEqual(editor.get('/').headers['Location'],setup)
+        # Restoring a backup from before the rule doesn't lift it.
+        with self.post('/admin/backup') as response: data=response.data
+        self.assertNotIn(b'sign_in_rules',zipfile.ZipFile(io.BytesIO(data)).read('backup.json'))
+        with closing(app.db()) as c, c: database.begin_write(c); app.backup.restore(c,io.BytesIO(data))
+        with closing(app.db()) as c: self.assertTrue(app.two_factor_required(c)); version=c.execute('SELECT version FROM users WHERE id=?',(self.user_id('admin'),)).fetchone()[0]
+        with self.client.session_transaction() as s: s['sv']=version
+        send(self.client,rule,require='0')
+        with second.session_transaction() as s: s['sv']=version
+        self.assertEqual(second.get('/admin').status_code,200)
     def test_schedule_runs_once(self):
         with FakeStorage() as fake, patch.dict('os.environ',fake.env):
             self.post('/admin/backup/schedule',{'every':'day','keep':'5'}); results=[]
@@ -1030,13 +1109,14 @@ class Workflow(unittest.TestCase):
             self.assertEqual(app.send_reminders(),(0,3,0)); self.assertEqual(app.send_reminders(auto=True),(0,0,0))
             self.mail_setup(auto='1'); self.assertEqual(app.send_reminders(auto=True),(0,0,0))  # nothing has a due date
             self.post('/procedures/1/due',{'days':'2'}); self.assertEqual(app.send_reminders(auto=True),(0,3,0))
+            self.post('/procedures/1/due',{'days':'3'})  # not late yet three days on, whatever the time of day
             with patch.object(app.time,'time',return_value=app.time.time()+3*86400+60): worker.remind()
             self.assertEqual(len(fake.sent),4); self.assertIn('due 20',fake.sent[-1].get_content())
     def test_upgrade_from_previous_release(self):
         """Data written before this release, without its tables, still works everywhere."""
         self.approved(); self.post('/revisions/1/edit',{'title':'Arrival','step':['A','B']}); self.post('/approve/2')
         with closing(app.db()) as c, c:
-            for table in ('photos','revision_photos','training_due','job_dates','reminder_log','mail_config','password_links','two_factor','recovery_codes','backup_schedule'): c.execute(f'DROP TABLE {table}')
+            for table in ('photos','revision_photos','training_due','job_dates','reminder_log','mail_config','password_links','two_factor','recovery_codes','backup_schedule','backup_alerts','task_runs','sign_in_rules'): c.execute(f'DROP TABLE {table}')
         with patch.object(app.backup,'TABLES',[t for t in app.backup.TABLES if t not in ('photos','revision_photos','training_due','job_dates')]), closing(database.PostgresConnection(database.database_url()) if database.database_url() else database.sqlite3.connect(app.DB)) as c:
             with app.backup.create(c) as old: data=old.read()
         database._pg_ready.clear()

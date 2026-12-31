@@ -3,7 +3,7 @@
 Recordings in object storage are copied into a backup that includes media, so it can be restored anywhere.
 Without media, the backup keeps their location, which works again on a site using the same bucket.
 
-AI provider keys, email settings, password links, two-factor secrets, the backup schedule, the session secret and
+AI provider keys, email settings, password links, two-factor secrets and rules, the backup schedule, the session secret and
 login-attempt counters are deliberately left out.
 """
 import json

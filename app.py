@@ -49,11 +49,15 @@ def csrf():
 ROLES = {'staff': (0, 'Staff', 'Reads approved procedures and signs them off.'),
          'editor': (1, 'Editor', 'Also records, writes and corrects procedures, and sees training records.'),
          'admin': (2, 'Admin', 'Also approves procedures and manages people, branding, AI and backups.')}
-PUBLIC = {'health', 'scheduled_backup', 'login', 'login_code', 'setup', 'static', 'brand_asset', 'forgot', 'choose_password'}
+PUBLIC = {'health', 'daily_tasks', 'login', 'login_code', 'setup', 'static', 'brand_asset', 'forgot', 'choose_password'}
 ACCESS = {**dict.fromkeys(('index', 'training', 'procedure', 'complete', 'export', 'help_index', 'help_topic', 'account', 'two_factor', 'logout', 'handbook', 'step_photo'), 0),
           **dict.fromkeys(('draft', 'samples', 'edit_revision', 'recordings', 'recording_download', 'recording_delete', 'recording_transcript',
                            'upload_start', 'upload_finish', 'paste_transcript', 'source_draft', 'training_records', 'training_csv', 'request_video', 'remind'), 1)}
 # Every endpoint missing from PUBLIC and ACCESS is admin-only, so a new route is private by default.
+
+def two_factor_required(c):
+    """Whether every admin has to use two-factor sign-in."""
+    return bool(c.execute('SELECT 1 FROM sign_in_rules WHERE admin_two_factor=1').fetchone())
 
 @app.context_processor
 def page_context():
@@ -67,13 +71,14 @@ def page_context():
 @app.before_request
 def protect():
     g.user = None
-    if request.endpoint in (None, 'static', 'health', 'brand_asset', 'scheduled_backup'):
+    if request.endpoint in (None, 'static', 'health', 'brand_asset', 'daily_tasks'):
         return
     if session.get('uid'):
         with closing(db()) as c:
             row = c.execute('SELECT id,username,name,role,version,must_change FROM users WHERE id=? AND active=1', (session['uid'],)).fetchone()
+            must_protect = bool(row) and row[3] == 'admin' and two_factor_required(c) and not twofactor.is_on(c, row[0])
         if row and row[4] == session.get('sv'):
-            g.user = dict(zip(('id', 'username', 'name', 'role', 'version', 'must_change'), row))
+            g.user = dict(zip(('id', 'username', 'name', 'role', 'version', 'must_change'), row), must_protect=must_protect)
         else:
             session.clear()
     allowed = bool(g.user) and ROLES[g.user['role']][0] >= ACCESS.get(request.endpoint, 2)
@@ -91,6 +96,8 @@ def protect():
         return redirect('/login')
     if g.user['must_change'] and request.endpoint not in ('account', 'logout'):
         return redirect('/account')
+    if g.user['must_protect'] and request.endpoint not in ('two_factor', 'account', 'revoke_sessions', 'logout'):
+        return redirect('/account/two-factor')
     if not allowed:
         abort(403, f'Your account ({ROLES[g.user["role"]][1]}) does not have access to this page. Ask an admin if you need it.')
 
@@ -238,7 +245,7 @@ def two_factor():
             elif action == 'confirm':
                 stage = 'setup'
                 if not c.execute('SELECT 1 FROM two_factor WHERE user_id=?', (user,)).fetchone(): abort(409, 'This page was out of date. Open My account and try again.')
-                if twofactor.use_code(c, user, request.form.get('code',''), recovery=False): stage, context = 'codes', {'codes': twofactor.enable(c, user), 'fresh': True}
+                if twofactor.use_code(c, user, request.form.get('code',''), recovery=False): stage, context, g.user['must_protect'] = 'codes', {'codes': twofactor.enable(c, user), 'fresh': True}, False
                 else: error = CODE_ERRORS['wrong']  # not counted: the secret is on this very page
             else:
                 result = spend_code(c, user, request.form.get('code',''), now)
@@ -252,8 +259,9 @@ def two_factor():
             uri = twofactor.setup_uri(secret, brand[2], g.user['username'])
             context = {'qr': twofactor.qr_svg(uri), 'uri': uri, 'key': ' '.join(secret[n:n + 4] for n in range(0, len(secret), 4))}
         if stage == 'on': context = {'left': c.execute('SELECT COUNT(*) FROM recovery_codes WHERE user_id=?', (user,)).fetchone()[0]}
-    if request.method == 'POST' and action == 'off' and not error: return redirect('/account')
-    response = app.make_response((render_template('two_factor.html', stage=stage, error=error, **context), 400 if error else 200))
+        required = g.user['role'] == 'admin' and two_factor_required(c)
+    if request.method == 'POST' and action == 'off' and not error: return redirect('/account/two-factor' if required else '/account')
+    response = app.make_response((render_template('two_factor.html', stage=stage, error=error, required=required, **context), 400 if error else 200))
     response.headers['Cache-Control'] = 'no-store'
     return response
 
@@ -370,7 +378,7 @@ def mail_settings():
         action = request.form.get('action')
         if action == 'off':
             with closing(db()) as c, c:
-                c.execute('DELETE FROM mail_config'); c.execute('DELETE FROM password_links')
+                c.execute('DELETE FROM mail_config'); c.execute('DELETE FROM password_links'); c.execute("DELETE FROM task_runs WHERE name='reminders'")
             return redirect('/admin/email')
         if action == 'test':
             try: refused = mailer.send(saved, brand[1], [(g.user['username'], f'Test from {brand[2]}', f'Email from {brand[2]} works.\n\n{saved["site_url"] if saved else ""}')])
@@ -395,10 +403,12 @@ def mail_settings():
                 with closing(db()) as c, c:
                     database.begin_write(c)
                     c.execute('DELETE FROM mail_config')
+                    c.execute("DELETE FROM task_runs WHERE name='reminders'")  # an earlier problem may be fixed now
                     c.execute('INSERT INTO mail_config VALUES (1,?,?,?,?,?,?,?)', (form['host'], form['port'], form['username'], password if form['username'] else '', form['sender'], form['site_url'], form['auto']))
                 return redirect('/admin/email?saved=1')
     if request.args.get('saved') and not error and not message: message = 'Saved. Send yourself a test message to check it.'
-    return render_template('email.html', saved=saved, form=form, error=error, message=message), 400 if error else 200
+    with closing(db()) as c: problem = reminder_problem(c)
+    return render_template('email.html', problem=problem, saved=saved, form=form, error=error, message=message), 400 if error else 200
 
 @app.route('/admin/people', methods=['GET','POST'])
 def people():
@@ -452,9 +462,22 @@ def people():
         rows = c.execute('SELECT id,name,username,role,active,must_change,(SELECT COUNT(*) FROM two_factor t WHERE t.user_id=users.id AND t.confirmed=1) FROM users ORDER BY active DESC,lower(name)').fetchall()
         invited = c.execute('SELECT username FROM users WHERE id=?', (request.args.get('invited', type=int),)).fetchone()
         jobs, held = c.execute('SELECT id,name FROM jobs ORDER BY lower(name)').fetchall(), job_names(c, 'user')
-    response = app.make_response(render_template('people.html', rows=rows, jobs=jobs, held=held, error=error, temporary=temporary, mail=bool(config), invited=invited[0] if invited and not error else None))
+        required, own = two_factor_required(c), twofactor.is_on(c, g.user['id'])
+    missing = sum(role == 'admin' and active and not protected for _, _, _, role, active, _, protected in rows)
+    response = app.make_response(render_template('people.html', required=required, own=own, missing=missing, rows=rows, jobs=jobs, held=held, error=error, temporary=temporary, mail=bool(config), invited=invited[0] if invited and not error else None))
     response.headers['Cache-Control'] = 'no-store'
     return response, 400 if error else 200
+
+@app.post('/admin/people/two-factor')
+def require_two_factor():
+    """Admins without it can only reach their account and the page that sets it up, from their next click."""
+    on = request.form.get('require')
+    if on not in ('0', '1'): abort(400)
+    with closing(db()) as c, c:
+        database.begin_write(c)
+        if on == '1' and not twofactor.is_on(c, g.user['id']): abort(409, 'Set up two-factor sign-in on your own account first. Then you can require it from the other admins.')
+        c.execute('INSERT INTO sign_in_rules VALUES (1,?) ON CONFLICT(id) DO UPDATE SET admin_two_factor=excluded.admin_two_factor', (int(on),))
+    return redirect('/admin/people')
 
 # --- jobs -----------------------------------------------------------------------------------------------
 JOB_LINKS = {'user': 'user_jobs', 'procedure': 'procedure_jobs'}
@@ -868,6 +891,27 @@ def send_reminders(auto=False):
         raise
     return len(messages) - len(refused), recent, len(refused)
 
+def run_scheduled_reminders():
+    """Send automatic reminders, if an admin turned them on. Returns (sent, problem), or None when there was nothing to do.
+
+    At most one attempt an hour, so nobody can use the public address to keep signing in to the mail server.
+    """
+    now, sent, problem = int(time.time()), 0, ''
+    with closing(db()) as c, c:
+        config = mailer.load(c)
+        if not (config and config['auto']): return None
+        if not c.execute("INSERT INTO task_runs(name,ran_at) VALUES ('reminders',?) ON CONFLICT(name) DO UPDATE SET ran_at=excluded.ran_at WHERE task_runs.ran_at<=? RETURNING name", (now, now - 3600)).fetchone(): return None
+    try: sent = send_reminders(auto=True)[0]
+    except mailer.MailError as exc: problem = str(exc)
+    except Exception:
+        app.logger.exception('Automatic reminders failed'); problem = 'Something went wrong. The server log has the details.'
+    with closing(db()) as c, c: c.execute("UPDATE task_runs SET error=? WHERE name='reminders'", (problem,))
+    return sent, problem
+
+def reminder_problem(c):
+    row = c.execute("SELECT error FROM task_runs WHERE name='reminders'").fetchone()
+    return row[0] if row and row[0] else None
+
 @app.post('/training/remind')
 def remind():
     try: sent, recent, refused = send_reminders()
@@ -1278,10 +1322,10 @@ def admin():
         facts.append(('Background worker','Running' if worker_seen(c) else 'Not running'))
         admins=count("SELECT COUNT(*) FROM users WHERE active=1 AND role='admin'")
         facts.append(('Admins using two-factor sign-in',f"{count("SELECT COUNT(*) FROM users u JOIN two_factor t ON t.user_id=u.id WHERE t.confirmed=1 AND u.active=1 AND u.role='admin'")} of {admins}"))
-        schedule=backup_state(c)
+        schedule,reminders=backup_state(c),reminder_problem(c)
         jobs=count('SELECT COUNT(*) FROM jobs')
         people=count('SELECT COUNT(*) FROM users WHERE active=1')
-    return render_template('admin.html',model=(PROVIDERS[config['provider']][0]+' · '+config['model']) if config else 'Off',facts=facts,people=people,jobs=jobs,storage_state=storage_state(),schedule=schedule,mail=mail_on(),version=VERSION)
+    return render_template('admin.html',model=(PROVIDERS[config['provider']][0]+' · '+config['model']) if config else 'Off',facts=facts,people=people,jobs=jobs,storage_state=storage_state(),schedule=schedule,reminders=reminders,mail=mail_on(),version=VERSION)
 
 def storage_state():
     missing=storage.missing()
@@ -1323,7 +1367,7 @@ def backup_page():
         try: stored=backup.stored()
         except storage.StorageError as exc: problem=str(exc)
     with closing(db()) as c: schedule=backup_state(c)
-    return render_template('backup.html',schedule=schedule,intervals=INTERVALS,direct=storage.configured() and not problem,stored=stored,problem=problem,done=request.args.get('done'))
+    return render_template('backup.html',mail=mail_on(),schedule=schedule,intervals=INTERVALS,direct=storage.configured() and not problem,stored=stored,problem=problem,done=request.args.get('done'))
 
 @app.post('/admin/backup')
 def backup_download():
@@ -1339,6 +1383,8 @@ def backup_download():
     return response
 
 INTERVALS={'day':(1,'Every day'),'week':(7,'Every week')}
+ALERT_SECONDS=7*86400  # how often to repeat the message while backups keep failing
+UNFINISHED='The last automatic backup started but didn\'t finish. It may have been too large for this server\'s time limit.'
 RETRY_SECONDS=3600  # also how long a run may take before another may start
 
 def backup_state(c):
@@ -1351,7 +1397,7 @@ def backup_state(c):
     state.update(on=on,running=on and unfinished and state['attempt_at']>now-RETRY_SECONDS,saved=time.strftime('%Y-%m-%d %H:%M',time.gmtime(state['saved_at'])) if state['saved_at'] else None,problem=None)
     if on and not state['running']:
         if state['error']: state['problem']=state['error']
-        elif unfinished: state['problem']='The last automatic backup started but didn\'t finish. It may have been too large for this server\'s time limit.'
+        elif unfinished: state['problem']=UNFINISHED
         elif now-max(state['saved_at'],state['since'])>(INTERVALS[state['every']][0]+2)*86400: state['problem']='No automatic backup has run lately. Check that something starts them.'
     return state
 
@@ -1364,10 +1410,30 @@ def backup_schedule():
     now=int(time.time())
     with closing(db()) as c, c:
         database.begin_write(c)
-        if every=='off': c.execute("UPDATE backup_schedule SET every='off',error='' WHERE id=1")
+        c.execute('DELETE FROM backup_alerts')  # the next failure is news again
+        # A cleared error must not look like a run that never finished.
+        if every=='off': c.execute("UPDATE backup_schedule SET every='off',attempt_at=CASE WHEN error<>'' THEN saved_at ELSE attempt_at END,error='' WHERE id=1")
         else: c.execute("INSERT INTO backup_schedule(id,every,media,keep,site,since) VALUES (1,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET every=excluded.every,media=excluded.media,keep=excluded.keep,since=excluded.since",
                         (every,int(bool(request.form.get('media'))),keep,secrets.token_hex(4),now))
     return redirect('/admin/backup?done=schedule')
+
+def alert_admins(problem,saved_at,saved=False):
+    """Email every active admin that automatic backups need attention: at once, then weekly until one works. Never raises."""
+    now=int(time.time())
+    try:
+        with closing(db()) as c, c:
+            config,brand=mailer.load(c),current_brand(c)
+            if not config: return
+            admins=[a for (a,) in c.execute("SELECT username FROM users WHERE role='admin' AND active=1 ORDER BY id").fetchall()]
+            if not c.execute('INSERT INTO backup_alerts VALUES (1,?) ON CONFLICT(id) DO UPDATE SET sent_at=excluded.sent_at WHERE backup_alerts.sent_at<=? RETURNING id',(now,now-ALERT_SECONDS)).fetchone(): return
+        last=time.strftime('%Y-%m-%d %H:%M UTC',time.gmtime(saved_at)) if saved_at else 'none yet'
+        subject=f'{brand[2]}: automatic backups need attention' if saved else f'{brand[2]}: automatic backup failed'
+        text=(f'Hello,\n\nThere is a problem with the automatic backups of {brand[2]}:\n\n{problem}\n\nLast automatic backup saved: {last}\n\n'
+              f'The next run tries again. See the Backup page:\n{config["site_url"]}/admin/backup\n\nEvery admin gets this message. It is repeated once a week until a backup works.')
+        if len(mailer.send(config,brand[1],[(a,subject,text) for a in admins]))==len(admins): raise mailer.MailError('The mail server refused every admin\'s address.')
+    except Exception as exc:
+        app.logger.warning('Admins were not emailed about the backup problem: %s',exc if isinstance(exc,mailer.MailError) else repr(exc))
+        with closing(db()) as c, c: c.execute('DELETE FROM backup_alerts WHERE sent_at=?',(now,))  # so the next run tries again
 
 def run_scheduled_backup():
     """Save an automatic backup if one is due, then delete this site's oldest ones. Returns None when nothing was due, else whether it worked.
@@ -1377,11 +1443,12 @@ def run_scheduled_backup():
     now=int(time.time())
     with closing(db()) as c, c:
         database.begin_write(c)
-        row=c.execute('SELECT every,media,keep,site,saved_at FROM backup_schedule WHERE id=1 AND attempt_at<=?',(now-RETRY_SECONDS,)).fetchone()
+        row=c.execute('SELECT every,media,keep,site,saved_at,attempt_at,error FROM backup_schedule WHERE id=1 AND attempt_at<=?',(now-RETRY_SECONDS,)).fetchone()
         # Whole UTC days, so a trigger that runs a little earlier than yesterday still counts.
         if not row or row[0] not in INTERVALS or now//86400-row[4]//86400<INTERVALS[row[0]][0]: return None
         c.execute("UPDATE backup_schedule SET attempt_at=?,error='' WHERE id=1",(now,))
-    _,full,keep,site,_=row
+    _,full,keep,site,saved_at,attempt_at,earlier=row
+    if attempt_at>saved_at and not earlier: alert_admins(UNFINISHED,saved_at)  # before starting, because this run may be cut off as well
     error,saved='',False
     try:
         if not storage.configured(): raise storage.StorageError('Recording storage is not set up on this server.')
@@ -1399,14 +1466,18 @@ def run_scheduled_backup():
         app.logger.exception('Automatic backup failed'); error='Something went wrong. The server log has the details.'
     with closing(db()) as c, c:
         c.execute('UPDATE backup_schedule SET error=?,saved_at=CASE WHEN ?=1 THEN ? ELSE saved_at END WHERE id=1',(error,int(saved),now))
+        if not error: c.execute('DELETE FROM backup_alerts')
+    if error: alert_admins(error,now if saved else saved_at,saved)
     return saved
 
-@app.get('/tasks/backup')
-def scheduled_backup():
+@app.get('/tasks/daily')
+@app.get('/tasks/backup')  # the address before reminders were added; other schedulers may still use it
+def daily_tasks():
     """Called daily by Vercel (vercel.json) or any scheduler. Harmless to strangers: it only does what is already due and says nothing about the site."""
     secret=os.getenv('CRON_SECRET')
     if secret and not hmac.compare_digest(f'Bearer {secret}'.encode(),request.headers.get('Authorization','').encode()): return {'status':'refused'},401
-    failed=run_scheduled_backup() is False
+    reminders=run_scheduled_reminders()  # first, because a large backup may use up the time limit
+    failed=run_scheduled_backup() is False or bool(reminders and reminders[1])
     return {'status':'failed' if failed else 'ok'},500 if failed else 200,{'Cache-Control':'no-store'}
 
 def stored_backup(name):

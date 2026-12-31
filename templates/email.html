@@ -1,8 +1,8 @@
 {% extends "base.html" %}
 {% block title %}Email | {{brand[2]}}{% endblock %}
 {% block content %}
-<header class="page-heading"><div><p class="eyebrow">Administration</p><h1>Email</h1><p>Optional. Connect an email account to send invitations, password links and training reminders. Without it, you pass on temporary passwords yourself.</p></div></header>
-{% if message %}<p class="notice" role="status">{{message}}</p>{% endif %}{% if error %}<p role="alert">{{error}}</p>{% endif %}
+<header class="page-heading"><div><p class="eyebrow">Administration</p><h1>Email</h1><p>Optional. Connect an email account to send invitations, password links, training reminders and backup warnings. Without it, you pass on temporary passwords yourself.</p></div></header>
+{% if message %}<p class="notice" role="status">{{message}}</p>{% endif %}{% if error %}<p role="alert">{{error}}</p>{% endif %}{% if problem and not error and not message %}<p role="alert"><strong>The last automatic reminders weren't sent.</strong> {{problem}}</p>{% endif %}
 <div class="workspace-grid even"><section class="panel"><h2>{{'Mail server' if saved else 'Connect a mail server'}}</h2><form method="post"><input type="hidden" name="csrf" value="{{csrf()}}">
 <label>Server (SMTP)<input name="host" required maxlength="200" value="{{form.host}}" placeholder="smtp.gmail.com" autocapitalize="none" spellcheck="false"></label>
 <label>Port<input name="port" type="number" min="1" max="65535" required value="{{form.port or ''}}"></label>
@@ -10,7 +10,7 @@
 <label>Password{% if saved and saved.password %} (saved; leave empty to keep it){% endif %}<input name="password" type="password" maxlength="500" autocomplete="new-password"></label>
 <label>Messages come from<input name="sender" type="email" required maxlength="254" value="{{form.sender}}" placeholder="training@example.com"></label>
 <label>Address of this site, used in links<input name="site_url" type="url" required maxlength="210" value="{{form.site_url}}"></label>
-<label class="choice"><input type="checkbox" name="auto" value="1" {% if form.auto %}checked{% endif %}> Send reminders automatically</label><p class="muted">Goes to people whose training is late or due within two days, at most every three days. Needs the <a href="/help/deployment#background-worker">background worker</a>. You can always send reminders yourself from Training records.</p>
+<label class="choice"><input type="checkbox" name="auto" value="1" {% if form.auto %}checked{% endif %}> Send reminders automatically</label><p class="muted">Goes to people whose training is late or due within two days, at most every three days. {% if hosted %}Vercel starts them once a day, between 14:00 and 15:00 UTC.{% else %}The <a href="/help/deployment#background-worker">background worker</a> or <a href="/help/deployment#daily-tasks">another scheduler</a> has to be running.{% endif %} You can always send reminders yourself from Training records.</p>
 <button name="action" value="save">Save</button></form></section>
 <div class="stack">{% if saved %}<section class="panel"><h2>Check it</h2><p>Sends a short message to {{user.username}}.</p><form method="post"><input type="hidden" name="csrf" value="{{csrf()}}"><button class="secondary" name="action" value="test">Send me a test</button></form></section>
 <section class="panel"><h2>Stop sending email</h2><p>Removes these settings. Links already sent stop working.</p><form method="post"><input type="hidden" name="csrf" value="{{csrf()}}"><button class="secondary" name="action" value="off">Turn off email</button></form></section>{% endif %}

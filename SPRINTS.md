@@ -36,7 +36,8 @@ The story names who it is for, has acceptance criteria someone else could check,
 | 8 | Pilot readiness | Merged in PR #28; three checks still need the owner |
 | 9 | Pilot and paid launch | Launch readiness merged in PR #29; the pilot itself needs a park |
 | 10 | Hosted backups without the size limit | Merged in PR #30 |
-| 11 | Safer admin accounts and automatic backups | In review |
+| 11 | Safer admin accounts and automatic backups | Merged in PR #31 |
+| 12 | The site speaks up by itself | In review |
 
 ## Sprint 4: Staff accounts, roles and sign-off (merged)
 **Goal:** every person signs in as themselves, and a manager can prove who has read what.
@@ -112,7 +113,7 @@ Everything that doesn't need a real park, plus the P1 backlog items a pilot is m
 
 Tried in a browser against a local S3 server and Postgres with an 18 MB backup, including by keyboard and at 390 px. Not yet tried with a real bucket on Vercel.
 
-## Sprint 11: Safer admin accounts and automatic backups (in review)
+## Sprint 11: Safer admin accounts and automatic backups (merged)
 **Goal:** a stolen admin password isn't enough to get in, and a forgotten backup doesn't cost a park its records.
 
 - As an admin I can add a phone code to my sign-in. *Accept: the password alone opens nothing; each code works once; wrong codes lock; no paid service.* (L) Done.
@@ -121,6 +122,17 @@ Tried in a browser against a local S3 server and Postgres with an 18 MB backup, 
 - As an admin I choose how many automatic backups to keep. *Accept: deletes only after a new one is safely stored; never touches manual or uploaded backups or another site's.* (M) Done.
 
 Tried in a browser on Postgres with a local S3 server: scanning the QR code, signing in with an app code and a recovery code by keyboard, and a scheduled run, at 1280 and 390 px. Not yet tried with a real phone app, a real bucket or Vercel's own scheduler.
+
+## Sprint 12: The site speaks up by itself (in review)
+**Goal:** nobody has to keep checking a page to know that backups, training and admin accounts are in order.
+
+- As an admin I get an email when an automatic backup fails. *Accept: every active admin is told at the first failure, then weekly until one works; a run that was cut off is reported by the next; a mail problem never stops a backup.* (M) Done.
+- As a manager on a hosted site I have reminders sent without a worker. *Accept: uses the one daily Vercel cron job; a public address can't be used to flood people or the mail server; problems are shown in the app.* (M) Done.
+- As an admin I can require two-factor sign-in from every admin. *Accept: covers people already signed in and future admins; nobody is locked out; restoring a backup doesn't lift it.* (M) Done.
+- Fixed: a reminder test that failed on any run after 12:00 UTC, which had turned CI red on `main`. (S)
+- Fixed: turning automatic backups off after a failure and on again reported a run that "didn't finish". (S)
+
+Tried in a browser on Postgres with a local mail server and a local S3 stand-in, at 1280 and 390 px: requiring two-factor by keyboard while another admin was signed in, that admin setting it up, and daily runs with storage and then mail down. Not yet tried with Vercel's own scheduler, a real mail account or a real bucket.
 
 ## Risks
 
