@@ -969,7 +969,7 @@ class Workflow(unittest.TestCase):
         for media_too in (True,False):
             with self.post('/admin/backup',{'media':'1'} if media_too else {}) as response: data=response.data
             with closing(app.db()) as c, c: database.begin_write(c); app.backup.restore(c,io.BytesIO(data)); snap=app.load_snapshot(c,2)
-            self.assertEqual(snap['photos'],[shown.data,None] if media_too else []); renderers.pdf(snap)
+            self.assertEqual(snap['photos'],[[shown.data],[]] if media_too else []); renderers.pdf(snap)
             self.client=self.member('admin',f'boss{media_too}')  # restoring signed everyone out
         with patch.object(app,'MAX_LIBRARY',10): self.assertEqual(edit(4,photo_0=(io.BytesIO(self.jpeg()),'x.jpg')).status_code,413)
     def test_edit_transcript_and_joined_lines(self):
@@ -988,7 +988,7 @@ class Workflow(unittest.TestCase):
         self.assertIn(b'Old form',self.client.get('/procedures/1').data); self.assertIn(b'Step 1: 00:00:01,000 - 00:00:03,000',self.client.get('/export/1/checklist').data)
         self.post('/revisions/1/edit',{'title':'Arrival','step':['Check','Leave']}); self.assertIn(b'Old form',self.client.get('/revisions/2/edit').data)
     def test_compare(self):
-        snap=lambda steps,rules=(),photos=None: {'title':'T','steps':steps,'exceptions':[list(r) for r in rules],'photo_ids':photos or [None]*len(steps)}
+        snap=lambda steps,rules=(),photos=None: {'title':'T','steps':steps,'exceptions':[list(r) for r in rules],'photo_ids':photos or [[] for _ in steps]}
         diff=lambda a,b: changes.compare(a,b)
         old=snap(['Unlock the door','Read the night log','Turn the sign'],[(1,'log missing','Call')])
         self.assertFalse(diff(old,old)['any'])
@@ -997,7 +997,8 @@ class Workflow(unittest.TestCase):
         self.assertEqual(result['steps'][1]['words'],[('same','Unlock the'),('added','front'),('same','door')]); self.assertEqual(result['exceptions'],[])  # it stayed with its step
         self.assertEqual([k for k,_ in diff(old,snap(old['steps'],[(0,'log missing','Call')]))['exceptions']],['removed','added'])
         moved=diff(old,snap(['Turn the sign','Unlock the door','Read the night log'],[(2,'log missing','Call')])); self.assertEqual([r['notes'] for r in moved['steps']],[['Was step 3'],[],[]])
-        self.assertEqual(diff(old,snap(old['steps'],old['exceptions'],[7,None,None]))['steps'][0]['notes'],['Photo added'])
+        self.assertEqual(diff(old,snap(old['steps'],old['exceptions'],[[7],[],[]]))['steps'][0]['notes'],['Photo added'])
+        for a,b,note in (([1],[2],'Photo changed'),([1,2],[2],'Photo removed'),([1],[1,2,3],'2 photos added'),([1,2],[1,3],'Photos changed'),([1,2],[2,1],'Photos reordered'),([1],[1],None)): self.assertEqual(changes.photo_note(a,b),note)
         # Staff compare with what they signed, never with drafts.
         self.approved(); staff=self.member('staff'); self.assertNotIn(b'What changed',staff.get('/procedures/1').data)
         staff.post('/training/1/complete',data={'csrf':'test-token'})
@@ -1005,6 +1006,77 @@ class Workflow(unittest.TestCase):
         page=staff.get('/procedures/1?compare=2').data
         self.assertIn(b'since you signed it off',page); self.assertIn(b'&lt;i&gt;',page); self.assertNotIn(b'Secret',page)
         self.assertIn(b'Secret',self.client.get('/procedures/1?compare=2').data)
+    def test_several_photos(self):
+        """Up to four per step, in every output, and sites saved with one photo per step still work."""
+        import video
+        colors=('red','green','blue','yellow','black'); files=lambda *names: [(io.BytesIO(self.jpeg(n,(60,40))),n+'.jpg') for n in names]
+        self.approved(); base={'title':'Arrival','step_key':['0','1'],'step':['Check booking','Leave packet']}
+        self.assertEqual(self.post('/revisions/1/edit',{**base,'photo_0':files(*colors)}).status_code,400)
+        self.assertEqual(self.post('/revisions/1/edit',{**base,'photo_0':files('red','green','blue')}).status_code,302); self.post('/approve/2')
+        photo=lambda i,n,k: self.client.get(f'/revisions/{i}/photos/{n}/{k}')
+        red,green,blue=(photo(2,1,k).data for k in (1,2,3)); self.assertEqual(len({red,green,blue}),3)
+        for n,k in ((1,0),(1,4),(2,1)): self.assertEqual(photo(2,n,k).status_code,404)
+        self.assertEqual(self.client.get('/revisions/2/photos/1').data,red)  # the address used before
+        staff=self.member('staff'); page=staff.get('/procedures/1').data; self.assertIn(b'Photo 3 of 3 for step 1',page); self.assertEqual(staff.get('/revisions/2/photos/1/3').status_code,200)
+        z=zipfile.ZipFile(io.BytesIO(self.client.get('/export/2/package').data)); self.assertEqual([z.read(f'photos/step-01{s}.jpg') for s in ('','-2','-3')],[red,green,blue]); self.assertIn('photos/step-01-3.jpg',json.loads(z.read('manifest.json'))['files'])
+        self.assertEqual(self.client.get('/export/2/pdf').data.count(b'DCTDecode'),3)
+        with closing(app.db()) as c: snap=app.load_snapshot(c,2)
+        self.assertEqual(len(list(video.slides(snap))),6)
+        # New photos join the kept ones; removing counts toward the limit; other revisions keep theirs.
+        self.assertEqual(self.post('/revisions/2/edit',{**base,'photo_0':files('yellow','black')}).status_code,400)
+        self.assertEqual(self.post('/revisions/2/edit',{**base,'step_key':['1','0'],'step':['Leave packet','Check booking'],'remove_photo_0':['1','3'],'photo_0':files('yellow')}).status_code,302)
+        self.assertEqual(photo(3,2,1).data,green); self.assertEqual(photo(3,2,3).status_code,404); self.assertEqual(photo(2,1,3).data,blue)
+        self.assertIn(b'Photos changed',self.client.get('/procedures/1?revision=3&compare=2').data)
+        self.assertEqual(self.post('/revisions/3/edit',{**base,'photo_7':files('red')}).status_code,302)  # a photo for no step is ignored
+        with closing(app.db()) as c, c: self.assertEqual(c.execute('SELECT COUNT(*) FROM photos').fetchone()[0],4); c.execute('UPDATE revision_photos SET photos=? WHERE revision=2',('[2, null]',))  # as saved before this release
+        self.assertEqual(self.client.get('/revisions/2/photos/1').data,green); self.assertEqual(photo(2,2,1).status_code,404)
+        for url in ('/procedures/1?revision=2','/export/2/pdf','/export/2/package','/handbook.pdf'): self.assertEqual(self.client.get(url).status_code,200,url)
+    def test_photos_from_transcript(self):
+        self.post('/transcripts',{'name':'Walk','transcript':self.srt()+'\n\n3\n00:00:07,000 --> 00:00:08,000\nChatter'})
+        file=lambda color='red': (io.BytesIO(self.jpeg(color,(60,40))),'x.jpg')
+        draft=lambda **d: self.post('/recordings/1/draft',{'title':'Arrival','cue':['0','1'],'step_0':'Check','step_1':'Leave it',**d})
+        self.assertEqual(draft(photo_1=(io.BytesIO(b'nope'),'x.jpg')).status_code,415); self.assertEqual(draft(photo_1=[file()]*1+[file() for _ in range(4)]).status_code,400)
+        with patch.object(app,'MAX_LIBRARY',10): self.assertEqual(draft(photo_1=file()).status_code,413)
+        self.assertEqual(self.client.get('/procedures/1').status_code,404)  # nothing is half saved
+        self.assertEqual(draft(photo_1=[file(),file('blue')],photo_2=file()).status_code,302)  # line 3 isn't ticked
+        with closing(app.db()) as c: self.assertEqual(c.execute('SELECT COUNT(*) FROM photos').fetchone()[0],2); self.assertEqual(app.photo_ids(c,1,2),[[],[1,2]])
+        self.assertEqual(self.client.get('/revisions/1/photos/2/2').status_code,200); self.assertEqual(self.member('staff').get('/revisions/1/photos/2/2').status_code,404)
+        self.post('/transcripts',{'name':'Long','transcript':'\n'.join(f'{n} é line of the walk with quite a few more words in it to read' for n in range(2500))})
+        fields={f'step_{n}':'é'*200 for n in range(2500)}
+        self.assertEqual(self.post('/recordings/2/draft',{'title':'Long','cue':'2499',**fields,'photo_2499':file()}).status_code,302)  # without JavaScript every line is sent
+        with patch.dict('os.environ',{'VERCEL':'1'}): self.assertEqual(app.photo_limit(),4_000_000)
+    def test_exceptions_that_continue(self):
+        import video
+        self.post('/draft',{'title':'Arrival','steps':'One\nTwo\nThree\nFour'})
+        data={'title':'Arrival','step_key':['0','1','2','3'],'step':['One','Two','Three','Four'],'exceptions_present':'1','exception_step':['1','1','2'],'exception_condition':['late','wet','dark'],
+              'exception_action':['Call Ana','Dry it.','Get a <lamp>'],'exception_next':['3','1','0']}
+        for bad in (['9','1','0'],['','1','0'],['3','1']): self.assertEqual(self.post('/revisions/1/edit',{**data,'exception_next':bad}).status_code,400)
+        self.assertEqual(self.post('/revisions/1/edit',data).status_code,302); self.post('/approve/2')
+        with closing(app.db()) as c: snap=app.load_snapshot(c,2)
+        self.assertEqual(snap['exceptions'],[[1,'late','Call Ana',3],[1,'wet','Dry it.',1],[2,'dark','Get a <lamp>',0]])
+        text=self.client.get('/export/2/checklist').data.decode()
+        for line in ('Step 2: If late, then Call Ana. Then skip to step 4.','Step 2: If wet, then Dry it. Then carry on with step 2.','Step 3: If dark, then Get a <lamp>. Then go back to step 1.'): self.assertIn(line,text)
+        self.assertNotIn('stop',text)
+        graph=self.client.get('/export/2/diagram').data.decode().splitlines()
+        for edge in ('E1_0 --> S3','E1_1 --> S1','E2_0 --> S0','D1_0 -->|No| D1_1'): self.assertIn('  '+edge,graph)
+        self.assertNotIn('STOP','\n'.join(graph))
+        svg=renderers.svg(snap); ElementTree.fromstring(svg); self.assertEqual(svg.count('url(#back)'),3); self.assertIn('Then skip to step 4.',svg); self.assertNotIn('Stop the normal',svg)
+        self.assertTrue(renderers.pdf(snap).startswith(b'%PDF')); self.assertEqual(len(list(video.slides(snap))),9)
+        z=zipfile.ZipFile(io.BytesIO(self.client.get('/export/2/package').data)); page=self.member('staff').get('/procedures/1').data.decode()
+        for body in (page,z.read('index.html').decode()): self.assertIn('Then go back to step 1.',body); self.assertNotIn('Then stop here',body)
+        # Both ends follow their steps; the same rule at new numbers isn't a change.
+        moved={**data,'step_key':['3','0','1','2'],'step':['Four','One','Two','Three']}
+        self.assertEqual(self.post('/revisions/2/edit',moved).status_code,302)
+        with closing(app.db()) as c: later=app.load_snapshot(c,3,approved_only=False)
+        self.assertEqual(later['exceptions'],[[2,'late','Call Ana',0],[2,'wet','Dry it.',2],[3,'dark','Get a <lamp>',1]]); self.assertEqual(changes.compare(snap,later)['exceptions'],[])
+        plain={k:v for k,v in data.items() if not k.startswith('exception')}
+        self.assertEqual(self.post('/revisions/3/edit',plain).status_code,302)  # a form without exception fields keeps them
+        self.assertEqual(self.post('/revisions/4/edit',{**plain,'step_key':['0','1','2'],'step':['One','Two','Three']}).status_code,302)
+        self.assertEqual(self.post('/revisions/5/edit',{**plain,'step_key':['1','2'],'step':['Two','Three']}).status_code,400)  # step 1 is where "late" continues
+        # Stopping instead of continuing is a change, and is worded as one.
+        stops={**later,'exceptions':[r[:3] for r in later['exceptions']]}; notes=changes.compare(later,stops)['exceptions']
+        self.assertEqual(len(notes),6); self.assertTrue(notes[0][1].endswith('Then go back to step 1.')); self.assertTrue(notes[-1][1].endswith('Then stop here.'))
+        self.assertIn('Stop the normal procedure',renderers.svg(stops)); self.assertNotIn('url(#back)',renderers.svg(stops))
     def test_register_filter(self):
         for title,steps in (('Pool closing','Lock the gate'),('Office','Read log'),('Bathhouse','Mop')): self.post('/draft',{'title':title,'steps':steps})
         self.post('/approve/1'); self.post('/admin/jobs',{'action':'add','name':'Desk & more'})

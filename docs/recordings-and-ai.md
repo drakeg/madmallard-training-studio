@@ -35,7 +35,8 @@ Press **Build procedure**. Every line of the transcript appears with its origina
 1. Tick the lines that are real steps, up to 15.
 2. Rewrite each as a short instruction.
 3. If a line only adds to the step before it, tick **Part of the step above** and put the full wording in that step. Both lines stay attached as its source.
-4. Give it a title and press **Save as draft for approval**.
+4. Add up to four photos to a ticked line if it helps. See [Add photos](writing-procedures.md#add-photos).
+5. Give it a title and press **Save as draft for approval**.
 
 Steps are saved in transcript order. You can reorder them later with **Correct**. The original words stay attached to each step, so a reviewer can check the source.
 
@@ -43,7 +44,7 @@ Deleting a recording also deletes its transcript. Procedures keep the lines they
 
 ## Let AI suggest steps
 
-If an admin has set up AI, a **Suggest steps** button appears. The AI ticks lines and proposes wording. Nothing is saved until you press save, and an admin still has to approve it.
+If an admin has set up AI, a **Suggest steps** button appears. The AI ticks lines and proposes wording. Ask for suggestions first, because they replace your ticks, wording and photos. Nothing is saved until you press save, and an admin still has to approve it.
 
 Small local models need more editing than large ones. Check each suggestion against the original words. AI can drop a safety step or change a number.
 

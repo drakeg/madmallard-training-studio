@@ -24,7 +24,7 @@ Unzip it and open `index.html`. It contains the checklist, the diagram, step pho
 
 ## Video
 
-Open an approved procedure and press **Make a video**. You get a title slide, one slide per step and per exception, and a closing slide. Step photos are shown beside the text. There is no narration. Each slide stays up long enough to read.
+Open an approved procedure and press **Make a video**. You get a title slide, one slide per step and per exception, and a closing slide. Step photos are shown beside the text. A step with several photos gets a slide for each. There is no narration. Each slide stays up long enough to read.
 
 Videos are made by the background worker. Reload the page after a minute or two. If it stays on "Queued", the worker isn't running; see [Installing and hosting](deployment.md#background-worker).
 

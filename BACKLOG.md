@@ -13,10 +13,9 @@ Highest priority first within each group. Scheduled work is in [SPRINTS.md](SPRI
 - Narrated video (needs a speech engine in the worker)
 
 ## P2
-- Exceptions that resume at another step
 - Secondary brand color, custom fonts and watermark
 - Fonts for Chinese, Japanese and Korean in PDF and video
-- Several photos per step, and photos while drafting from a transcript
+- Reorder photos within a step
 - Spanish interface
 - Custom domains and email branding
 - Several parks in one installation, only after isolation between them is tested

@@ -34,7 +34,7 @@
 
 **"That photo could not be read."** Use a JPEG, PNG or WebP picture. On an iPhone, choosing the photo from your library normally converts it; files saved as HEIC don't work.
 
-**Saving a correction with several photos fails on a hosted site.** Everything saved at once must fit in about 4 MB. Browsers shrink photos first, so this is rare. Save with a few photos, then correct it again to add the rest.
+**"These photos are too large to send together."** On a hosted site, everything saved at once must fit in about 4 MB, which is roughly 12 to 20 photos after the browser shrinks them. Nothing you typed is lost. Remove a few, save, then correct the procedure to add the rest.
 
 ## Email
 

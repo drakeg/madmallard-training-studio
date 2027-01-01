@@ -37,7 +37,8 @@ The story names who it is for, has acceptance criteria someone else could check,
 | 9 | Pilot and paid launch | Launch readiness merged in PR #29; the pilot itself needs a park |
 | 10 | Hosted backups without the size limit | Merged in PR #30 |
 | 11 | Safer admin accounts and automatic backups | Merged in PR #31 |
-| 12 | The site speaks up by itself | In review |
+| 12 | The site speaks up by itself | Merged in PR #32 |
+| 13 | Procedures that match the real job | In review |
 
 ## Sprint 4: Staff accounts, roles and sign-off (merged)
 **Goal:** every person signs in as themselves, and a manager can prove who has read what.
@@ -123,7 +124,7 @@ Tried in a browser against a local S3 server and Postgres with an 18 MB backup, 
 
 Tried in a browser on Postgres with a local S3 server: scanning the QR code, signing in with an app code and a recovery code by keyboard, and a scheduled run, at 1280 and 390 px. Not yet tried with a real phone app, a real bucket or Vercel's own scheduler.
 
-## Sprint 12: The site speaks up by itself (in review)
+## Sprint 12: The site speaks up by itself (merged)
 **Goal:** nobody has to keep checking a page to know that backups, training and admin accounts are in order.
 
 - As an admin I get an email when an automatic backup fails. *Accept: every active admin is told at the first failure, then weekly until one works; a run that was cut off is reported by the next; a mail problem never stops a backup.* (M) Done.
@@ -133,6 +134,18 @@ Tried in a browser on Postgres with a local S3 server: scanning the QR code, sig
 - Fixed: turning automatic backups off after a failure and on again reported a run that "didn't finish". (S)
 
 Tried in a browser on Postgres with a local mail server and a local S3 stand-in, at 1280 and 390 px: requiring two-factor by keyboard while another admin was signed in, that admin setting it up, and daily runs with storage and then mail down. Not yet tried with Vercel's own scheduler, a real mail account or a real bucket.
+
+## Sprint 13: Procedures that match the real job (in review)
+**Goal:** an editor can show a step from every angle it needs, and say how staff get back on track after a problem.
+
+- As an editor I can add several photos to a step. *Accept: up to four; one camera shot at a time works; they follow their step; older revisions keep theirs; every output has them.* (M) Done.
+- As an editor I can add photos while building from a transcript. *Accept: only ticked lines send anything; a bad photo saves nothing; long transcripts still save.* (M) Done.
+- As an editor I can have an exception continue at another step. *Accept: earlier, same or later step; shown the same on the page and in the text, PDF, diagram, video and offline package; removing the step it continues at never turns into "stop" silently.* (L) Done.
+- Exports of already approved revisions don't change by a single byte. (S) Done: text, diagrams, PDF, handbook, video slides and package compared with the Sprint 12 code.
+
+**Decision:** an exception that continues at its own step goes on to the step without repeating the check. Otherwise a condition that stays true, such as "the guest has a dog", would never end.
+
+Tried in a browser on Postgres at 1280 and 390 px: a transcript draft with photos added in several goes, removing photos by keyboard, and a correction with all three kinds of continuing exception. The PDF, diagram and offline package were looked at as well. Not yet tried with a real phone camera or on Vercel.
 
 ## Risks
 

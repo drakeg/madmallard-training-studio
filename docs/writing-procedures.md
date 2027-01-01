@@ -21,25 +21,38 @@ Open it and press **Correct this procedure**, or press **Correct** in the regist
 - change the title or the wording of any step
 - add, remove and reorder steps
 - add up to three exceptions
-- add one photo to a step
+- add up to four photos to a step
 
 Saving creates a new draft. Staff keep seeing the approved version until the new one is approved. Only the latest revision can be corrected or approved.
 
 ## Add photos
 
-Choose a JPEG, PNG or WebP picture under a step when it names a place or a part. The photo appears on the procedure page, the printed checklist, the handbook, the video and the offline package, but not in the flow diagram.
+Choose JPEG, PNG or WebP pictures under a step when it names a place or a part. Each step can have up to four. Choose several at once, or choose again to add another, for example one camera shot at a time. New photos have a dashed edge until you save. To swap a photo, tick **Remove photo** and add the new one.
 
-Photos are shrunk to 1280 pixels, and the location and camera details stored in the file are removed. Keep guests, license plates, keys and codes out of the picture. A photo stays with its step when you reorder. Earlier revisions keep the photo they had.
+You can also add photos while [building from a transcript](recordings-and-ai.md#build-the-procedure).
+
+Photos appear on the procedure page, the printed checklist, the handbook, the video and the offline package, but not in the flow diagram.
+
+Photos are shrunk to 1280 pixels, and the location and camera details stored in the file are removed. Keep guests, license plates, keys and codes out of the picture. Photos stay with their step when you reorder. Earlier revisions keep the photos they had.
 
 ## Add exceptions
 
-An exception covers a situation where staff should *not* continue as normal. Choose the step it comes before, then describe the condition and what to do.
+An exception covers a situation where staff should *not* continue as normal. Choose the step it comes before, describe the condition and what to do, and choose what happens **After that**.
 
-> **Check before** step 2. **If** the site is occupied. **Then** call the on-duty manager.
+> **Check before** step 2. **If** the site is occupied. **Then** assign another site. **After that** continue at step 1.
 
-Staff make the check just before that step. If it's true, they do the action and stop. Exceptions can't jump to another step. If someone has to start over, say so in the action.
+Staff make the check just before that step. If it's true, they do the action and then follow your choice:
 
-If you reorder steps, an exception stays with its step. If you remove a step, its exceptions are set to "Not used". Clear their text or choose another step before you save.
+| After that | Staff see |
+|---|---|
+| Stop the procedure | "Then stop here." |
+| Continue at an earlier step | "Then go back to step 1." |
+| Continue at the same step | "Then carry on with step 2." The check isn't repeated |
+| Continue at a later step | "Then skip to step 4." The steps in between are left out |
+
+Before you skip steps, make sure none of them matter for safety. The flow diagram draws a line to the step you chose.
+
+If you reorder steps, both ends of an exception follow their steps. If you remove a step, its exceptions are set to "Not used". Clear their text or choose another step before you save. If you remove the step an exception continues at, you have to choose again.
 
 ## Approve (admins)
 

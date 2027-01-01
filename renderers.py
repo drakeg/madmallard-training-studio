@@ -2,9 +2,9 @@
 
 Every renderer takes the same snapshot dict (see app.load_snapshot), so checklist, diagram, PDF, video
 and offline package always agree on steps, exceptions and brand:
-  revision, title, steps, exceptions [[step index, condition, action]], sources [cues] or None,
+  revision, title, steps, exceptions [[step index, condition, action] or [..., step index to go to next]], sources [cues] or None,
   recording, brand (id, organization, portal, color), logo (bytes or None), approved_at (str or None),
-  photos [JPEG bytes or None] per step, or [] when there are none
+  photos [[JPEG bytes, ...]] per step, or [] when there are none
 Each entry in `sources` is a list of cues, empty for a step without one.
 """
 import hashlib
@@ -43,14 +43,21 @@ def cue_label(cue):
 def source_label(cues): return '; '.join(cue_label(cue) for cue in cues)
 
 
-def step_photo(snap, n): return snap['photos'][n] if n < len(snap['photos']) else None
+def step_photos(snap, n): return snap['photos'][n] if n < len(snap['photos']) else []
 
 
 def rules_by_step(snap):
+    """{step index: [(condition, action, step index to go to next, or None to stop)]}"""
     grouped = {}
-    for step, condition, action in snap['exceptions']:
-        grouped.setdefault(step, []).append((condition, action))
+    for step, condition, action, *resume in snap['exceptions']:
+        grouped.setdefault(step, []).append((condition, action, resume[0] if resume else None))
     return grouped
+
+
+def afterwards(step, resume):
+    """What follows an exception's action. Carrying on with the same step doesn't repeat its checks."""
+    if resume is None: return 'Then stop here.'
+    return ('Then carry on with' if resume == step else 'Then skip to' if resume > step else 'Then go back to') + f' step {resume + 1}.'
 
 
 # --- text -------------------------------------------------------------------------------------------
@@ -59,9 +66,12 @@ def checklist_text(snap):
     brand = snap['brand']
     body = f'{brand[1]} | {brand[2]} — brand revision {brand[0]}\n{snap["title"]} — revision {snap["revision"]}\n' + '\n'.join('[ ] ' + s for s in snap['steps'])
     if snap['exceptions']:
-        body += '\n\nExceptions (stop the normal procedure and follow the specified action):'
-        for step, condition, action in snap['exceptions']:
+        # Checklists where every exception stops keep their original wording, so approved ones never change.
+        resumes = any(len(rule) > 3 for rule in snap['exceptions'])
+        body += '\n\nExceptions (' + ('check before the step, and do the action if it applies' if resumes else 'stop the normal procedure and follow the specified action') + '):'
+        for step, condition, action, *resume in snap['exceptions']:
             body += f'\nStep {step+1}: If {condition}, then {action}'
+            if resumes: body += ('' if action[-1] in '.!?' else '.') + ' ' + afterwards(step, resume[0] if resume else None)
     if snap['sources']:
         body += f'\n\nSource recording {snap["recording"]}\n' + '\n'.join(f'Step {n}: {source_label(cues)}' for n, cues in enumerate(snap['sources'], 1) if cues)
     return body
@@ -79,12 +89,12 @@ def mermaid(snap):
     for n, step in enumerate(steps):
         lines.append(f'  S{n}["{safe(step)}"]')
         rules = grouped.get(n, [])
-        for j, (condition, action) in enumerate(rules):  # exceptions are checked BEFORE the step
+        for j, (condition, action, resume) in enumerate(rules):  # exceptions are checked BEFORE the step
             following = f'D{n}_{j+1}' if j + 1 < len(rules) else f'S{n}'
-            lines += [f'  D{n}_{j}{{"{safe(condition)}?"}}', f'  D{n}_{j} -->|Yes| E{n}_{j}["{safe(action)}"]', f'  E{n}_{j} --> STOP', f'  D{n}_{j} -->|No| {following}']
+            lines += [f'  D{n}_{j}{{"{safe(condition)}?"}}', f'  D{n}_{j} -->|Yes| E{n}_{j}["{safe(action)}"]', f'  E{n}_{j} --> ' + ('STOP' if resume is None else following if resume == n else entry(resume)), f'  D{n}_{j} -->|No| {following}']
         if n + 1 < len(steps):
             lines.append(f'  S{n} --> {entry(n+1)}')
-    if grouped:
+    if any(resume is None for rules in grouped.values() for _, _, resume in rules):
         lines.append('  STOP([Stop normal procedure])')
     return '\n'.join(lines)
 
@@ -116,7 +126,10 @@ def svg(snap):
     brand, color = snap['brand'], snap['brand'][3]
     grouped = rules_by_step(snap)
     LEFT, WIDE, RIGHT, SIDE, GAP, LH = 30, 400, 520, 290, 34, 20
-    width = RIGHT + SIDE + 30 if grouped else LEFT * 2 + WIDE
+    # Exceptions that go to another step each get a lane at the far right, so their lines never share a path.
+    jumps = [(n, j) for n in sorted(grouped) for j, rule in enumerate(grouped[n]) if rule[2] not in (None, n)]
+    width = RIGHT + SIDE + 30 + 14 * len(jumps) if grouped else LEFT * 2 + WIDE
+    entries, routes = {}, []
     face, middle, out = font(REGULAR, 14), LEFT + WIDE // 2, []
 
     def text(lines, x, y, fill='#20323a', weight='normal', anchor='start', size=14):
@@ -138,7 +151,8 @@ def svg(snap):
     text(['Start'], middle, y + 21, fill='#fff', weight='bold', anchor='middle')
     y += 32
     for n, step in enumerate(snap['steps']):
-        for condition, action in grouped.get(n, []):
+        entries[n] = y
+        for j, (condition, action, resume) in enumerate(grouped.get(n, [])):
             ask, act = wrap(f'{condition}?' if not condition.endswith('?') else condition, face, WIDE - 70), wrap(action, face, SIDE - 28)
             height = max(len(ask) * LH + 28, len(act) * LH + 48)
             arrow(middle, y, middle, y + GAP - 2); y += GAP
@@ -149,9 +163,15 @@ def svg(snap):
             text(['Yes'], LEFT + WIDE + 30, mid - 7, fill='#855316', size=12)
             out.append(f'<rect x="{RIGHT}" y="{y}" width="{SIDE}" height="{height}" fill="#fff" stroke="#855316" stroke-dasharray="5 3"/>')
             text(act, RIGHT + 14, y + 25)
-            text(['Stop the normal procedure'], RIGHT + 14, y + height - 12, fill='#855316', weight='bold', size=12)
+            text(['Stop the normal procedure' if resume is None else afterwards(n, resume)], RIGHT + 14, y + height - 12, fill='#855316', weight='bold', size=12)
             y += height
-            text(['No'], middle + 10, y + 21, fill='#52656d', size=12)
+            if resume == n:  # back to the main line just below this check
+                side = RIGHT + SIDE // 2
+                out.append(f'<path d="M{side} {y}V{y + GAP/2}H{middle + 2}" fill="none" stroke="#855316" stroke-width="1.5" marker-end="url(#back)"/>')
+                text(['No'], middle - 10, y + 21, fill='#52656d', size=12, anchor='end')
+            else:
+                if resume is not None: routes.append((mid, resume))
+                text(['No'], middle + 10, y + 21, fill='#52656d', size=12)
         lines = wrap(step, face, WIDE - 74)
         height = len(lines) * LH + 24
         arrow(middle, y, middle, y + GAP - 2); y += GAP
@@ -163,8 +183,14 @@ def svg(snap):
     out.append(f'<rect x="{middle-55}" y="{y}" width="110" height="32" rx="16" fill="{color}"/>')
     text(['Done'], middle, y + 21, fill='#fff', weight='bold', anchor='middle')
     total = y + 32 + 24
+    joined = {}
+    for lane, (start, target) in enumerate(routes):  # several lines can join the main line above the same step
+        row = joined[target] = joined.get(target, 0) + 1
+        x, end = RIGHT + SIDE + 14 * (lane + 1), entries[target] + 2 + 26 * row / (sum(t == target for _, t in routes) + 1)
+        out.append(f'<path d="M{RIGHT + SIDE} {start}H{x}V{end}H{middle + 2}" fill="none" stroke="#855316" stroke-width="1.5" marker-end="url(#back)"/>')
+    back = '<marker id="back" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#855316"/></marker>' if 'url(#back)' in ''.join(out) else ''
     return (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width} {total}" width="{width}" height="{total}" role="img" aria-label="{escape("Flow diagram: " + clean(snap["title"]), quote=True)}" font-family="\'DejaVu Sans\',Verdana,sans-serif">'
-            '<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#52656d"/></marker></defs>'
+            '<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#52656d"/></marker>' + back + '</defs>'
             f'<rect width="{width}" height="{total}" fill="#fff"/>' + ''.join(out) + '</svg>')
 
 
@@ -241,16 +267,24 @@ def pdf_steps(snap, style):
     story, grouped, sources = [], rules_by_step(snap), snap['sources'] or []
     for n, step in enumerate(snap['steps']):
         block = []
-        for condition, action in grouped.get(n, []):
+        for condition, action, resume in grouped.get(n, []):
             box = Table([[[Paragraph(f'<font name="Studio-Bold">Before step {n+1}:</font> if {escape(clean(condition))}', warn),
-                           Paragraph(f'{escape(clean(action))} <font name="Studio-Bold">Then stop here.</font>', warn)]]], colWidths=[6.5 * inch])
+                           Paragraph(f'{escape(clean(action))} <font name="Studio-Bold">{afterwards(n, resume)}</font>', warn)]]], colWidths=[6.5 * inch])
             box.setStyle(TableStyle([('BACKGROUND', (0, 0), (-1, -1), HexColor('#fff8e8')), ('BOX', (0, 0), (-1, -1), .7, HexColor('#e9d4aa')), ('LEFTPADDING', (0, 0), (-1, -1), 10)]))
             block += [box, Spacer(1, 6)]
         cell = [para(step, body)]
         if n < len(sources) and sources[n]:
             cell.append(para(f'Source: recording {snap["recording"]}, {source_label(sources[n])}', small))
-        picture = photo_flowable(step_photo(snap, n), 3.6 * inch, 2.6 * inch)
-        if picture: cell += [Spacer(1, 6), picture]
+        pictures = step_photos(snap, n)
+        if len(pictures) > 1:  # two to a row
+            pictures = [p for p in (photo_flowable(data, 2.75 * inch, 2 * inch) for data in pictures) if p]
+            if pictures:
+                sheet = Table([(pictures[k:k+2] + [''])[:2] for k in range(0, len(pictures), 2)], colWidths=[2.87 * inch] * 2, hAlign='LEFT')
+                sheet.setStyle(TableStyle([('VALIGN', (0, 0), (-1, -1), 'TOP'), ('LEFTPADDING', (0, 0), (-1, -1), 0), ('RIGHTPADDING', (0, 0), (-1, -1), 6), ('TOPPADDING', (0, 0), (-1, -1), 6), ('BOTTOMPADDING', (0, 0), (-1, -1), 0)]))
+                cell.append(sheet)
+        else:
+            picture = photo_flowable(pictures[0] if pictures else None, 3.6 * inch, 2.6 * inch)
+            if picture: cell += [Spacer(1, 6), picture]
         row = Table([[CheckBox(accent), Paragraph(f'<font name="Studio-Bold">{n+1}</font>', body), cell]], colWidths=[24, 28, 6.5 * inch - 52])
         row.setStyle(TableStyle([('VALIGN', (0, 0), (-1, -1), 'TOP'), ('LINEBELOW', (0, 0), (-1, -1), .5, HexColor('#cbd7db')), ('BOTTOMPADDING', (0, 0), (-1, -1), 8)]))
         story.append(KeepTogether(block + [row, Spacer(1, 4)]))
@@ -341,11 +375,13 @@ def package(snap, video=None):
         files['video.mp4'] = video
     steps = ''
     for n, step in enumerate(snap['steps']):
-        steps += ''.join(f'<li class="stop"><strong>Before step {n+1}:</strong> if {e(c)}<br>{e(a)} <strong>Then stop here.</strong></li>' for c, a in grouped.get(n, []))
+        steps += ''.join(f'<li class="stop"><strong>Before step {n+1}:</strong> if {e(c)}<br>{e(a)} <strong>{afterwards(n, r)}</strong></li>' for c, a, r in grouped.get(n, []))
         steps += f'<li><label><input type="checkbox"> <b>{n+1}</b> <span>{e(step)}</span></label>'
-        if step_photo(snap, n):
-            files[f'photos/step-{n+1:02d}.jpg'] = step_photo(snap, n)
-            steps += f'<img class="photo" src="photos/step-{n+1:02d}.jpg" alt="Photo for step {n+1}">'
+        pictures = step_photos(snap, n)
+        for k, data in enumerate(pictures, 1):  # the first keeps the name it had when a step could only have one
+            name = f'photos/step-{n+1:02d}' + (f'-{k}' if k > 1 else '') + '.jpg'
+            files[name] = data
+            steps += f'<img class="photo" src="{name}" alt="Photo {f"{k} of {len(pictures)} " if len(pictures) > 1 else ""}for step {n+1}">'
         steps += '</li>'
     # Added only when needed, so packages approved before photos existed stay byte for byte the same.
     photo_style = '.photo{display:block;max-height:420px;margin:10px 0 0 30px;max-width:calc(100% - 30px)}' if any(snap['photos']) else ''

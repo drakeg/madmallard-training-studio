@@ -38,7 +38,7 @@ Training Studio turns the way your best people do a job into written procedures 
 : The revision staff follow today.
 
 **Exception**
-: A rule that says "if this happens, do that and stop".
+: A rule that says "if this happens, do that", and then whether to stop or which step to go to.
 
 **Sign-off**
 : A record that a person has read the current revision and says they can do it.

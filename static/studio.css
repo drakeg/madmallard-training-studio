@@ -32,3 +32,9 @@ table{border-collapse:collapse;background:#fff;width:100%;font-size:14px}th,td{b
 
 /* Two-factor sign-in and automatic backups */
 .narrow{max-width:620px}.account-panel{max-width:850px}.qr{display:block;width:220px;max-width:100%;height:auto;margin:12px 0;border:1px solid var(--line)}.key{font-size:16px;overflow-wrap:anywhere;user-select:all}.narrow ol{padding-left:22px}.narrow ol>li{padding:6px 0}.codes{list-style:none;padding:16px;margin:0 0 14px;display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:8px;border:1px solid var(--line);font-size:17px}.schedule{margin:24px 0}.schedule-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,260px));gap:0 20px}
+
+/* Several photos per step */
+.visually-hidden{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.photo-strip{list-style:none;display:flex;flex-wrap:wrap;gap:8px 16px;margin:0;padding:0}.photo-strip li{max-width:100%}.photo-strip .step-photo{margin:8px 0 4px}.chosen .step-photo{border-style:dashed;border-color:var(--accent)}
+.step-photos.several{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(200px,100%),1fr));gap:12px;margin:12px 0 4px}.step-photos.several .step-photo{margin:0;width:100%;height:220px;max-height:none;object-fit:contain;background:var(--canvas)}
+.cue-sheet:has([name=cue]:not(:checked)) .photo-field{display:none}
