@@ -20,6 +20,8 @@
 
 **Lost the phone with the authenticator app.** Enter a recovery code, or ask another admin to turn off two-factor sign-in for you. A sole admin can have it [turned off from the server](deployment.md#turn-off-two-factor-sign-in).
 
+**You can only open the two-factor page.** Your site requires two-factor sign-in for admins. [Set it up](admin-guide.md#two-factor-sign-in) and everything opens again.
+
 ## Procedures
 
 **Staff can't see a procedure.** It hasn't been approved, it's archived, or it belongs to a job they don't have. Check its label in the register and the Jobs page.
@@ -40,11 +42,11 @@
 
 **"The mail server could not be reached."** Check the server name and port. Hosts such as Vercel block port 25; use 587 or 465.
 
-**Automatic reminders don't go out.** They need the background worker, a due date on the procedure, and the box ticked under Email.
+**Automatic reminders don't go out.** They need a due date on the procedure and the box ticked under Email. The Email page shows a problem with the last attempt. Outside Vercel, the background worker or [another scheduler](deployment.md#daily-tasks) has to be running.
 
 ## Automatic backups
 
-**"No automatic backup has run lately."** Nothing is starting them. With Docker, start the background worker. On Vercel, check that the project's Cron Jobs list shows `/tasks/backup`, and that the site has been deployed to production since it was added.
+**"No automatic backup has run lately."** Nothing is starting them. With Docker, start the background worker. On Vercel, check that the project's Cron Jobs list shows `/tasks/daily`, and that the site has been deployed to production since it was added.
 
 **"The last automatic backup started but didn't finish."** It probably ran into the server's time limit. Leave recordings, videos and photos out of the automatic backup, and save a full one yourself now and then.
 

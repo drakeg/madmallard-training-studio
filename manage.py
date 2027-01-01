@@ -59,7 +59,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.command == 'turn-off-two-factor':
         turn_off_two_factor(args.email)
-        print(f'Updated the {where()}.\nTwo-factor sign-in is off for {args.email}. Every earlier session is signed out. Turn it on again under My account.')
+        print(f'Updated the {where()}.\nTwo-factor sign-in is off for {args.email}. Every earlier session is signed out. Set it up again under My account.')
         return
     password, code = reset_password(args.email)
     print(f'Updated the {where()}.\nTemporary password for {args.email}: {password}\nSign in with it, then choose your own. Every earlier session is signed out.')

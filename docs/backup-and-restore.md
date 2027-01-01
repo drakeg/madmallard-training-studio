@@ -4,7 +4,7 @@
 
 One ZIP file with procedures and all revisions, approvals, people, jobs, training records, due dates, branding, transcripts and AI choices. Recordings, rendered videos and step photos are included if you tick the box.
 
-Left out on purpose: AI keys, email settings, password links, two-factor keys, the automatic backup schedule, signed-in sessions and the login lockout list. AI keys, email settings and the schedule already on the site stay as they are. On a new site, enter them again. Links sent before a restore stop working, so send those invitations again.
+Left out on purpose: AI keys, email settings, password links, two-factor keys and whether admins must use them, the automatic backup schedule, signed-in sessions and the login lockout list. AI keys, email settings, the schedule and the two-factor rule already on the site stay as they are. On a new site, enter them again. Links sent before a restore stop working, so send those invitations again.
 
 The file holds names, email addresses and password hashes. Store it somewhere private.
 
@@ -24,12 +24,12 @@ On a hosted Vercel site without recording storage, downloads are limited to abou
 
 These need [recording storage](deployment.md#recording-storage). On the **Backup** page, choose every day or every week, how many to keep, and whether to include recordings, videos and photos. Then save.
 
-- **On Vercel** nothing else is needed. Vercel starts them once a day, between 09:00 and 10:00 UTC.
-- **With Docker** the [background worker](deployment.md#background-worker) starts them. Without the worker, use [another scheduler](deployment.md#automatic-backups).
+- **On Vercel** nothing else is needed. Vercel starts them once a day, between 14:00 and 15:00 UTC.
+- **With Docker** the [background worker](deployment.md#background-worker) starts them. Without the worker, use [another scheduler](deployment.md#daily-tasks).
 
 After a backup is safely in the bucket, the oldest automatic ones beyond your limit are deleted. Backups you saved or uploaded are never deleted this way, and neither are those of another site that uses the same bucket.
 
-If a backup fails, nothing is deleted. The Backup page and the admin console say what went wrong, and the next run tries again. Nobody is emailed, so look at the page now and then.
+If a backup fails, nothing is deleted. The Backup page and the admin console say what went wrong, and the next run tries again. With [email connected](deployment.md#email), every admin gets a message at the first failure, and again once a week until a backup works. A backup that was cut off is reported by the next run. If nothing starts the backups at all, no message can be sent, so still look at the page now and then.
 
 Vercel stops anything that takes longer than its time limit, 5 minutes on the free plan. If a large library doesn't finish, turn off recordings for the automatic backup and save a full one yourself from a computer.
 

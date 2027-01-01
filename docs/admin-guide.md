@@ -36,7 +36,7 @@ You can't change your own role or deactivate yourself, so there is always at lea
 
 ## Two-factor sign-in
 
-Optional, for admin accounts. After the password you also enter a code from your phone, so a stolen password isn't enough to get in. It needs no email, text messages or paid service.
+For admin accounts, and optional unless you [require it](#require-it-for-every-admin). After the password you also enter a code from your phone, so a stolen password isn't enough to get in. It needs no email, text messages or paid service.
 
 1. Go to **My account → Two-factor sign-in** and enter your password.
 2. Scan the QR code with an authenticator app, such as Google Authenticator, Microsoft Authenticator or 1Password.
@@ -48,6 +48,14 @@ Optional, for admin accounts. After the password you also enter a code from your
 **Lost phone.** Sign in with a recovery code, then use a second one to turn it off. Or have another admin press **Turn off two-factor** next to your name in People. If you're the only admin, it can be [turned off from the server](deployment.md#turn-off-two-factor-sign-in).
 
 Resetting someone's password doesn't turn it off. Before you turn it off for someone, make sure the request really comes from them. People shows who has it on, and the admin console counts the admins who do. Someone who stops being an admin keeps it until they turn it off.
+
+### Require it for every admin
+
+Set it up on your own account, then go to **People** and press **Require it for every admin**. Admins without it, including anyone you make an admin later, have to set it up before they can open anything except My account. This applies from their next click, so tell them first. Staff and editors aren't affected.
+
+People shows which admins haven't set it up yet. Until they do, their password alone is still enough to start the setup, so follow up with them. While it's required, moving to a new phone means disconnecting the old app and setting up the new one right away.
+
+Restoring a backup doesn't change this rule.
 
 ## Jobs
 
@@ -70,11 +78,11 @@ Branding changes the site right away. Procedures already approved keep the look 
 
 ## Due dates and reminders
 
-Set how many days staff have on each [procedure's page](writing-procedures.md#set-a-due-date-admins). With email connected, editors and admins can send reminders from Training records. Automatic reminders go to people whose training is late or due within two days, at most every three days. They need the [background worker](deployment.md#background-worker).
+Set how many days staff have on each [procedure's page](writing-procedures.md#set-a-due-date-admins). With email connected, editors and admins can send reminders from Training records. Automatic reminders go to people whose training is late or due within two days, at most every three days. Turn them on under **Email**. On Vercel nothing else is needed. Elsewhere they need the [background worker](deployment.md#background-worker) or [another scheduler](deployment.md#daily-tasks). If they can't be sent, the Email page and the admin console say why.
 
 ## Email
 
-Optional. Sends invitations, password links and reminders from your own mail account. See [Email](deployment.md#email).
+Optional. Sends invitations, password links, reminders and backup warnings from your own mail account. See [Email](deployment.md#email).
 
 ## AI settings
 

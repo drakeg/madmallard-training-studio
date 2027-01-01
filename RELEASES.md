@@ -7,6 +7,14 @@ No production release yet. Use semantic versioning from v1.0.0 (see Sprint 9 in 
 
 **To release:** set `VERSION` to `1.0.0`, remove "release candidate" here, merge, then tag that commit `v1.0.0`.
 
+### Added in Sprint 12
+- Every admin is emailed when an automatic backup fails, and weekly until one works. Needs email connected.
+- Automatic training reminders on Vercel, without a worker. Problems show on the Email page.
+- Require two-factor sign-in for every admin, under People. Off until an admin turns it on.
+- The daily Vercel cron job now calls `/tasks/daily` between 14:00 and 15:00 UTC, instead of `/tasks/backup` between 09:00 and 10:00, so reminders arrive in the morning in North America. `/tasks/backup` still works and does the same.
+
+**Check after upgrading:** if **Send reminders automatically** was already ticked on a hosted site, reminders start going out the next day.
+
 ### Added in Sprint 11
 - Two-factor sign-in for admins with any authenticator app, with recovery codes. Optional and off until an admin turns it on.
 - `python manage.py turn-off-two-factor` for a sole admin who lost their phone.

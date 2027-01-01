@@ -64,6 +64,11 @@ SCHEMA = [
     'CREATE TABLE IF NOT EXISTS recovery_codes (user_id INTEGER NOT NULL, code TEXT NOT NULL, PRIMARY KEY(user_id,code))',
     # Automatic backups. `site` is part of their file names, so sites sharing a bucket only clean up their own.
     "CREATE TABLE IF NOT EXISTS backup_schedule (id INTEGER PRIMARY KEY CHECK(id=1), every TEXT NOT NULL, media INTEGER NOT NULL, keep INTEGER NOT NULL, site TEXT NOT NULL, since {bigint} NOT NULL, attempt_at {bigint} NOT NULL DEFAULT 0, saved_at {bigint} NOT NULL DEFAULT 0, error TEXT NOT NULL DEFAULT '')",
+    # When admins were last emailed about failing backups, and the last automatic run of other daily work.
+    'CREATE TABLE IF NOT EXISTS backup_alerts (id INTEGER PRIMARY KEY CHECK(id=1), sent_at {bigint} NOT NULL)',
+    "CREATE TABLE IF NOT EXISTS task_runs (name TEXT PRIMARY KEY, ran_at {bigint} NOT NULL, error TEXT NOT NULL DEFAULT '')",
+    # Site rules for signing in. Not part of backups, so restoring an older one can't loosen them.
+    'CREATE TABLE IF NOT EXISTS sign_in_rules (id INTEGER PRIMARY KEY CHECK(id=1), admin_two_factor INTEGER NOT NULL)',
     'CREATE TABLE IF NOT EXISTS app_secret (id INTEGER PRIMARY KEY CHECK(id=1), value TEXT NOT NULL)',
 ]
 SQLITE_TYPES = {'pk': 'INTEGER PRIMARY KEY', 'blob': 'BLOB', 'now': 'CURRENT_TIMESTAMP', 'bigint': 'INTEGER'}

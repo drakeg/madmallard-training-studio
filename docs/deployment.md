@@ -43,7 +43,7 @@ A [background worker](#background-worker) that serves a hosted site needs the sa
 
 ## Email
 
-Optional. With a mail account connected, the site sends invitations, password links and training reminders. Any provider with SMTP works, including an ordinary Gmail account.
+Optional. With a mail account connected, the site sends invitations, password links, training reminders and backup warnings. Any provider with SMTP works, including an ordinary Gmail account.
 
 1. Open **Admin console → Email**.
 2. Enter the server, port, user name and password. For Gmail, use `smtp.gmail.com`, port `587`, your address and an [app password](https://myaccount.google.com/apppasswords).
@@ -68,15 +68,15 @@ Open <http://localhost:8098> and create your admin account. Data is kept in the 
 
 By default only this computer can open the site. To let others on your network in, copy `.env.example` to `.env`, set `BIND_ADDRESS=0.0.0.0` and start it again. Put an HTTPS reverse proxy in front before using it beyond a network you trust.
 
-## Automatic backups
+## Daily tasks
 
-With recording storage connected, turn them on under **Backup**. See [Automatic backups](backup-and-restore.md#automatic-backups).
+Two things run by themselves once an admin turns them on: [automatic backups](backup-and-restore.md#automatic-backups) under **Backup**, which need recording storage, and [training reminders](admin-guide.md#due-dates-and-reminders) under **Email**. Something has to start them:
 
-- **Vercel** calls `/tasks/backup` once a day, as set in `vercel.json`. This works on the free plan, for the production site only.
+- **Vercel** calls `/tasks/daily` once a day, between 14:00 and 15:00 UTC, which is morning in North America. To change the hour, edit `vercel.json`. This works on the free plan, for the production site only.
 - **The background worker** checks every hour. `--once` checks once.
-- **Without either**, have any scheduler open that address daily, for example with cron: `0 9 * * * curl -fsS http://localhost:8098/tasks/backup`
+- **Without either**, have any scheduler open that address daily, for example with cron: `0 9 * * * curl -fsS http://localhost:8098/tasks/daily`. The earlier address `/tasks/backup` does the same
 
-The address needs no sign-in. It only saves a backup that is already due, at most one attempt an hour, and reveals nothing about the site. To close it to others anyway, set `CRON_SECRET` to a long random value and redeploy. Vercel then sends it by itself; other schedulers must send the header `Authorization: Bearer` followed by the value.
+The address needs no sign-in. It only does what is already due, tries each task at most once an hour, and reveals nothing about the site. A stranger who found it could at most choose the hour a due reminder goes out. To close it to others anyway, set `CRON_SECRET` to a long random value and redeploy. Vercel then sends it by itself; other schedulers must send the header `Authorization: Bearer` followed by the value.
 
 ## Settings
 
@@ -90,7 +90,7 @@ All are optional and set as environment variables, or in `.env` for Docker.
 | `PORT`, `BIND_ADDRESS` | Where Docker listens. Default `127.0.0.1:8098` |
 | `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY` | AI keys, instead of saving them in AI settings. In Docker, add them to `compose.yaml` |
 | `OLLAMA_URL` | Address of Ollama |
-| `CRON_SECRET` | Optional password for [`/tasks/backup`](#automatic-backups) |
+| `CRON_SECRET` | Optional password for [`/tasks/daily`](#daily-tasks) |
 | `S3_ENDPOINT`, `S3_BUCKET`, `S3_REGION`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` | [Recording storage](#recording-storage) |
 | `WHISPER_MODELS_DIR`, `WHISPER_MODEL_FILE` | Folder and file name of the speech model for the Docker worker |
 | `WHISPER_MODEL`, `WHISPER_BIN`, `FFMPEG_BIN` | Paths used when running the worker without Docker |
@@ -114,7 +114,7 @@ Vercel can't run the worker, but a computer of yours can do the work for the hos
 docker compose --profile transcription run --rm worker python worker.py --once
 ```
 
-`--once` empties the queue, sends any automatic reminders and saves any automatic backup that are due, and exits, which lets Neon go idle and saves its free compute hours. With `DATABASE_URL` set, the local copy of the site uses the hosted database too, so take care which one you're editing. To have reminders go out daily, run this command from a scheduled job on that computer.
+`--once` empties the queue, sends any automatic reminders and saves any automatic backup that are due, and exits, which lets Neon go idle and saves its free compute hours. With `DATABASE_URL` set, the local copy of the site uses the hosted database too, so take care which one you're editing.
 
 ### Run it without Docker
 
