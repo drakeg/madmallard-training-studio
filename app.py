@@ -55,6 +55,11 @@ ACCESS = {**dict.fromkeys(('index', 'training', 'procedure', 'complete', 'export
                            'upload_start', 'upload_finish', 'paste_transcript', 'source_draft', 'training_records', 'training_csv', 'request_video', 'remind'), 1)}
 # Every endpoint missing from PUBLIC and ACCESS is admin-only, so a new route is private by default.
 
+PHOTO_REQUEST = 24 * 1024 * 1024
+def photo_limit():
+    """Bytes of photos the browser may send at once. Vercel refuses requests over 4.5 MB before they reach the app."""
+    return 4_000_000 if os.getenv('VERCEL') == '1' else PHOTO_REQUEST - 2 * 1024 * 1024
+
 def two_factor_required(c):
     """Whether every admin has to use two-factor sign-in."""
     return bool(c.execute('SELECT 1 FROM sign_in_rules WHERE admin_two_factor=1').fetchone())
@@ -84,8 +89,9 @@ def protect():
     allowed = bool(g.user) and ROLES[g.user['role']][0] >= ACCESS.get(request.endpoint, 2)
     if allowed and request.endpoint == 'recordings' and request.method == 'POST':
         request.max_content_length = 51 * 1024 * 1024
-    if allowed and request.endpoint == 'edit_revision' and request.method == 'POST':
-        request.max_content_length = 24 * 1024 * 1024
+    if allowed and request.endpoint in ('edit_revision', 'source_draft') and request.method == 'POST':
+        request.max_content_length = PHOTO_REQUEST
+        request.max_form_memory_size, request.max_form_parts = 2 * 1024 * 1024, 20000  # a long transcript has two or three fields per line
     if allowed and request.endpoint == 'restore' and request.method == 'POST':
         request.max_content_length = backup.MAX_UNPACKED
     if request.method == 'POST' and (not session.get('csrf') or not hmac.compare_digest(session['csrf'].encode(), request.form.get('csrf', '').encode())):
@@ -562,8 +568,28 @@ def cue_groups(raw):
     return [[] if not entry else [entry] if isinstance(entry[0], str) else entry for entry in raw]
 
 def photo_ids(c, revision, steps):
+    """Photo ids per step as lists. Older revisions stored one bare id, or null, for each step."""
     row = c.execute('SELECT photos FROM revision_photos WHERE revision=?', (revision,)).fetchone()
-    return json.loads(row[0]) if row else [None] * steps
+    return [[] if not entry else [entry] if isinstance(entry, int) else entry for entry in json.loads(row[0])] if row else [[] for _ in range(steps)]
+
+MAX_PHOTOS = 4  # per step
+
+def read_photos(allowed=None):
+    """{step key: [JPEG bytes]} from this request's photo_<key> fields. Fields for other keys are ignored."""
+    chosen = {}
+    for field, upload in request.files.items(multi=True):
+        key = field[6:] if field.startswith('photo_') else None
+        if key is None or not upload.filename or (allowed is not None and key not in allowed): continue
+        chosen.setdefault(key, []).append(upload)
+    if len(chosen) > MAX_STEPS or any(len(files) > MAX_PHOTOS for files in chosen.values()): abort(400, f'A step can have up to {MAX_PHOTOS} photos.')
+    try: return {key: [media.photo(upload.stream.read()) for upload in files] for key, files in chosen.items()}
+    except ValueError as exc: abort(415, str(exc))
+
+def save_photos(c, uploads):
+    """Store them and return {step key: [photo ids]}."""
+    size = sum(len(data) for files in uploads.values() for data in files)
+    if size and library_size(c) + size > MAX_LIBRARY: abort(413, 'The library is full (500 MiB). Delete recordings you no longer need.')
+    return {key: [c.execute('INSERT INTO photos(data) VALUES (?) RETURNING id', (data,)).fetchone()[0] for data in files] for key, files in uploads.items()}
 
 def load_snapshot(c, revision, approved_only=True, photos=True):
     row = c.execute('SELECT title,steps,approved FROM revisions WHERE id=?', (revision,)).fetchone()
@@ -576,11 +602,11 @@ def load_snapshot(c, revision, approved_only=True, photos=True):
     approval = c.execute('SELECT a.approved_at,u.name FROM approvals a JOIN users u ON u.id=a.user_id WHERE a.revision=?', (revision,)).fetchone()
     steps = json.loads(row[1])
     ids, pictures = photo_ids(c, revision, len(steps)), {}
-    for i in {i for i in ids if i}:  # a backup without media leaves photos empty; treat those as absent
+    for i in {i for step in ids for i in step}:  # a backup without media leaves photos empty; treat those as absent
         found = c.execute('SELECT data FROM photos WHERE id=? AND length(data)>0' if photos else 'SELECT 1 FROM photos WHERE id=? AND length(data)>0', (i,)).fetchone()
         if found: pictures[i] = bytes(found[0]) if photos else b''
-    ids = [i if i in pictures else None for i in ids]
-    return {'revision': revision, 'title': row[0], 'steps': steps, 'photo_ids': ids, 'photos': [pictures.get(i) for i in ids] if photos and pictures else [], 'approved': bool(row[2]), 'exceptions': load_exceptions(c, revision),
+    ids = [[i for i in step if i in pictures] for step in ids]
+    return {'revision': revision, 'title': row[0], 'steps': steps, 'photo_ids': ids, 'photos': [[pictures[i] for i in step] for step in ids] if photos and pictures else [], 'approved': bool(row[2]), 'exceptions': load_exceptions(c, revision),
             'recording': source[0] if source else None, 'sources': cue_groups(json.loads(source[1])) if source else None, 'brand': tuple(brand),
             'logo': bytes(logo[0]) if logo else None, 'approved_at': approval[0] if approval else None, 'approved_by': approval[1] if approval else None}
 
@@ -637,7 +663,7 @@ def draft():
 
 MAX_STEPS = 15
 SAMPLES = [('Sample: Late arrival check-in', ['Open the arrivals list and find every booking not checked in by closing time.', 'Confirm the assigned site is empty and the power pedestal works.', 'Put the site map, gate code and Wi-Fi card in an envelope marked with the guest name.', 'Place the envelope in the after-hours box and lock it.', 'Text the guest the site number and where to find the envelope.', 'Write the handoff in the night log.'],
-            [[1, 'the assigned site is occupied or the power is out', 'Assign another site of the same type and update the booking, then start this procedure again.'], [4, 'the booking has no phone number', 'Call the on-duty manager for instructions.']]),
+            [[1, 'the assigned site is occupied or the power is out', 'Assign another site of the same type and update the booking.', 1], [4, 'the booking has no phone number', 'Call the on-duty manager for instructions.']]),
            ('Sample: Site turnover after checkout', ['Confirm in the booking system that the guest has checked out.', 'Walk the site and remove all trash.', 'Empty the fire ring once the ashes are cold.', 'Rinse the sewer connection and close the cap.', 'Test the water spigot and each power outlet.', 'Mark the site as ready.'],
             [[2, 'the ashes are still warm', 'Pour water over them, mark the site as not ready and come back in an hour.']]),
            ('Sample: Opening the office', ['Unlock the front door and turn on the lights.', 'Read the night log.', 'Check the after-hours box for envelopes and payments.', 'Print today\'s arrivals and departures.', 'Turn the sign to Open.'], [])]
@@ -690,11 +716,12 @@ def set_due(p):
     return redirect(f'/procedures/{p}?due=1#due')
 
 @app.get('/revisions/<int:i>/photos/<int:n>')
-def step_photo(i, n):
+@app.get('/revisions/<int:i>/photos/<int:n>/<int:k>')
+def step_photo(i, n, k=1):
     with closing(db()) as c:
         if ROLES[g.user['role']][0] == 0 and i not in assigned_revisions(c, g.user['id']): abort(404)
         ids = photo_ids(c, i, 0)
-        row = c.execute('SELECT data FROM photos WHERE id=?', (ids[n - 1],)).fetchone() if 1 <= n <= len(ids) and ids[n - 1] else None
+        row = c.execute('SELECT data FROM photos WHERE id=?', (ids[n - 1][k - 1],)).fetchone() if 1 <= n <= len(ids) and 1 <= k <= len(ids[n - 1]) else None
     if not row or not len(row[0]): abort(404)
     response = send_file(io.BytesIO(bytes(row[0])), mimetype='image/jpeg', max_age=3600)
     response.headers['X-Content-Type-Options'], response.headers['Cache-Control'] = 'nosniff', 'private, max-age=3600'
@@ -724,7 +751,7 @@ def procedure(p):
         job = c.execute('SELECT status,error FROM video_jobs WHERE revision=?', (revision,)).fetchone()
         video = bool(c.execute('SELECT 1 FROM videos WHERE revision=?', (revision,)).fetchone())
         worker, audience = worker_seen(c), job_names(c, 'procedure').get(p, [])
-    return render_template('procedure.html', diff=diff, base=base, history=history, chosen=bool(chosen), days=due[0] if due else None, mine=mine, assigned=assigned, audience=audience, p=p, snap=snap, current=current, latest=history[0], rules=renderers.rules_by_step(snap), done=done[0] if done else None, job=job, video=video, worker=worker)
+    return render_template('procedure.html', diff=diff, base=base, history=history, chosen=bool(chosen), days=due[0] if due else None, mine=mine, assigned=assigned, audience=audience, p=p, snap=snap, current=current, latest=history[0], rules=renderers.rules_by_step(snap), afterwards=renderers.afterwards, done=done[0] if done else None, job=job, video=video, worker=worker)
 
 @app.get('/export/<int:i>/<kind>')
 def export(i,kind):
@@ -1179,21 +1206,18 @@ def source_draft(i):
             above=[k for k in order if k<int(raw)] if raw.isascii() and raw.isdigit() and len(raw)<7 and int(raw)<len(cues) else []
             if not above: abort(400,'“Part of the step above” needs a ticked step above it.')
             sources[order.index(max(above))].append(cues[int(raw)])
+        uploads=read_photos(selections)
         with closing(db()) as c,c:
-            revision=insert_revision(c,title,steps,source=(i,json.dumps(sources)))
+            database.begin_write(c)
+            stored=save_photos(c,uploads)
+            revision=insert_revision(c,title,steps,source=(i,json.dumps(sources)),photos=[stored.get(k,[]) for k in selections])
         return redirect(f'/procedures/{revision}')
-    return render_template("source_draft.html",i=i,name=row[0],cues=cues,suggestions=suggestions,error=error,enabled=bool(config),provider_label=PROVIDERS[config['provider']][0] if config else '')
+    return render_template("source_draft.html",i=i,name=row[0],cues=cues,suggestions=suggestions,error=error,max_photos=MAX_PHOTOS,photo_limit=photo_limit(),enabled=bool(config),provider_label=PROVIDERS[config['provider']][0] if config else '')
 
 
 @app.route('/revisions/<int:i>/edit', methods=['GET','POST'])
 def edit_revision(i):
-    uploads={}
-    if request.method=='POST':
-        for field,upload in request.files.items():
-            if not field.startswith('photo_') or not upload.filename: continue
-            if len(uploads)==MAX_STEPS: abort(400)
-            try: uploads[field[6:]]=media.photo(upload.stream.read())
-            except ValueError as exc: abort(415,str(exc))
+    uploads=read_photos(request.form.getlist('step_key') or None) if request.method=='POST' else {}
     with closing(db()) as c,c:
         if request.method=='POST': database.begin_write(c)
         row=c.execute('SELECT r.title,r.steps,h.procedure_id FROM revisions r JOIN revision_history h ON h.revision=r.id WHERE r.id=?',(i,)).fetchone()
@@ -1218,15 +1242,17 @@ def edit_revision(i):
             old={str(n) for n in range(len(steps))}
             if any(k not in old and not re.fullmatch(r'n[0-9]{1,4}',k) for k in keys): abort(400)
             try:
-                rules=parse_exceptions(request.form,keys) if 'exceptions_present' in request.form else [[keys.index(str(n)),q,a] for n,q,a in exceptions if str(n) in keys]
+                rules=parse_exceptions(request.form,keys) if 'exceptions_present' in request.form else move_exceptions(exceptions,keys)
             except ValueError as exc: abort(400,str(exc))
             moved=[cues[int(k)] if k in old else [] for k in keys] if source else None
-            if uploads and library_size(c)+sum(map(len,uploads.values()))>MAX_LIBRARY: abort(413,'The library is full (500 MiB). Delete recordings you no longer need.')
-            pictures=[c.execute('INSERT INTO photos(data) VALUES (?) RETURNING id',(uploads[k],)).fetchone()[0] if k in uploads
-                      else photos[int(k)] if k in old and not request.form.get('remove_photo_'+k) else None for k in keys]
+            # New photos go after the ones that were kept.
+            kept={k:[photo for n,photo in enumerate(photos[int(k)],1) if str(n) not in request.form.getlist('remove_photo_'+k)] if k in old else [] for k in keys}
+            if any(len(kept[k])+len(uploads.get(k,[]))>MAX_PHOTOS for k in keys): abort(400,f'A step can have up to {MAX_PHOTOS} photos. Remove one before adding another.')
+            stored=save_photos(c,uploads)
+            pictures=[kept[k]+stored.get(k,[]) for k in keys]
             insert_revision(c,new_title,new_steps,rules,procedure,i,(source[0],json.dumps(moved)) if source and any(moved) else None,pictures)
             return redirect(f'/procedures/{procedure}?revision={c.execute("SELECT MAX(revision) FROM revision_history WHERE procedure_id=?",(procedure,)).fetchone()[0]}')
-    return render_template("edit_revision.html",i=i,p=procedure,title=title,steps=steps,cues=cues,photos=photos,rules=exceptions+[None]*(3-len(exceptions)),max_steps=MAX_STEPS)
+    return render_template("edit_revision.html",i=i,p=procedure,title=title,steps=steps,cues=cues,photos=photos,rules=exceptions+[None]*(3-len(exceptions)),max_steps=MAX_STEPS,max_photos=MAX_PHOTOS,photo_limit=photo_limit())
 
 
 # The deployment operator controls the network destination, not browser input.
@@ -1290,22 +1316,31 @@ def load_exceptions(c, revision):
     return json.loads(row[0]) if row else []
 
 
+def move_exceptions(rules, keys):
+    """Point saved exceptions at the new positions of their steps; `keys` are the old positions in the new order."""
+    at={k:n for n,k in enumerate(keys)}
+    if any(str(r[0]) in at and len(r)>3 and str(r[3]) not in at for r in rules): raise ValueError('An exception continues at a step you removed. Choose where it goes instead.')
+    return sorted(([at[str(r[0])],r[1],r[2],*(at[str(t)] for t in r[3:])] for r in rules if str(r[0]) in at),key=lambda r:r[0])
+
+
 def parse_exceptions(form, keys):
     indices=form.getlist('exception_step')
     conditions=form.getlist('exception_condition')
     actions=form.getlist('exception_action')
-    if not len(indices)==len(conditions)==len(actions)<=3:
+    following=form.getlist('exception_next') or ['stop']*len(indices)
+    if not len(indices)==len(conditions)==len(actions)==len(following)<=3:
         raise ValueError('At most three complete exception rows are allowed.')
     rules=[]
     seen=set()
-    for raw,condition,action in zip(indices,conditions,actions):
+    for raw,condition,action,after in zip(indices,conditions,actions,following):
         condition=condition.strip(); action=action.strip()
         if not raw and not condition and not action: continue
         if raw not in keys or not 1<=len(condition)<=200 or not 1<=len(action)<=500 or not condition.isprintable() or not action.isprintable():
             raise ValueError('Each exception needs a step that still exists, a condition and an action, each on a single line.')
+        if after!='stop' and after not in keys: raise ValueError('Choose what happens after each exception: stop, or a step that still exists.')
         key=(keys.index(raw),condition.casefold())
         if key in seen: raise ValueError('Two exceptions on the same step have the same condition.')
-        seen.add(key); rules.append([key[0],condition,action])
+        seen.add(key); rules.append([key[0],condition,action]+([] if after=='stop' else [keys.index(after)]))
     return sorted(rules,key=lambda r:r[0])
 
 # --- administration -----------------------------------------------------------------------------------

@@ -24,7 +24,7 @@ Lost your phone? Enter one of your recovery codes instead. Without those, ask an
 | Complete | You've signed off the current version |
 
 1. Open a procedure and read every step.
-2. Look for the shaded boxes. Each one is a check to make *before* the step below it. If the answer is yes, do what the box says and stop. Don't carry on with the normal steps.
+2. Look for the shaded boxes. Each one is a check to make *before* the step below it. If the answer is yes, do what the box says, then follow its last sentence in bold. It tells you to stop, or which step to go to next.
 3. Try the job, or have someone show you.
 4. Press **I have read this and can do it**. Your name and the date are recorded, and editors and admins can see them.
 

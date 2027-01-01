@@ -1,4 +1,4 @@
-"""Branded training video: one captioned slide per step, encoded with FFmpeg. Runs in the worker."""
+"""Branded training video: one captioned slide per step (and per extra photo), encoded with FFmpeg. Runs in the worker."""
 import io
 import os
 import subprocess
@@ -7,7 +7,7 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw
 
-from renderers import BOLD, REGULAR, font, logo_image, rules_by_step, step_photo, wrap
+from renderers import BOLD, REGULAR, afterwards, font, logo_image, rules_by_step, step_photos, wrap
 
 SIZE = (1280, 720)
 
@@ -49,10 +49,14 @@ def slides(snap):
     grouped = rules_by_step(snap)
     yield slide(snap, snap['brand'][2], snap['title'], logo=logo_image(snap)), 5
     for n, step in enumerate(snap['steps']):
-        for condition, action in grouped.get(n, []):
-            text = f'If {condition}: {action} Then stop here.'
+        for condition, action, resume in grouped.get(n, []):
+            text = f'If {condition}: {action} {afterwards(n, resume)}'
             yield slide(snap, f'Before step {n+1}, check', text, warn=True), seconds(text)
-        yield slide(snap, f'Step {n+1} of {len(snap["steps"])}', step, photo=step_photo(snap, n)), seconds(step)
+        pictures = step_photos(snap, n)
+        label = f'Step {n+1} of {len(snap["steps"])}'
+        yield slide(snap, label, step, photo=pictures[0] if pictures else None), seconds(step)
+        for picture in pictures[1:]:  # the same words stay up while the picture changes
+            yield slide(snap, label, step, photo=picture), 4
     yield slide(snap, 'Done', 'Sign off this procedure in the training portal.'), 4
 
 

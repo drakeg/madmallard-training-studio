@@ -10,6 +10,7 @@ Turn the way your best people work into approved procedures that staff read and 
 - **Approve** one current version of each procedure. Older revisions stay on file, and you can see what changed.
 - **Assign** procedures by job, so people only see what they need, with due dates and email reminders.
 - **Train** staff with their own sign-in and sign-off, and export who has completed what.
+- **Show** steps with photos, and what to do when something is different: stop, or continue at another step.
 - **Share** a printed handbook, branded PDF checklists, flow diagrams, captioned videos and offline packages.
 - **Protect** the workspace with two-factor sign-in, optional or required for admins, and automatic backups that email you when one fails.
 

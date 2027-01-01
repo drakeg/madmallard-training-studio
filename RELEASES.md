@@ -3,9 +3,17 @@ No production release yet. Use semantic versioning from v1.0.0 (see Sprint 9 in 
 
 ## v1.0.0 (release candidate, not tagged)
 
-**Upgrading.** Download a backup, then deploy. New tables are added on the first visit and nothing needs converting. Checked by creating a site with the Sprint 8 code and opening it with this version, on SQLite and Postgres: sign-ins and sign-offs were kept, every export of an approved revision was byte for byte the same, and a Sprint 8 backup restored. Going back to older code after saving photos or combined source lines isn't supported; restore the backup instead.
+**Upgrading.** Download a backup, then deploy. New tables are added on the first visit and nothing needs converting. Checked by creating a site with the Sprint 8 code and opening it with this version, on SQLite and Postgres: sign-ins and sign-offs were kept, every export of an approved revision was byte for byte the same, and a Sprint 8 backup restored. Going back to older code after saving photos, combined source lines or exceptions that continue isn't supported; restore the backup instead.
 
 **To release:** set `VERSION` to `1.0.0`, remove "release candidate" here, merge, then tag that commit `v1.0.0`.
+
+### Added in Sprint 13
+- Up to four photos per step, on the page and in the PDF, handbook, video and offline package. Adding a photo no longer replaces the one already there.
+- Add photos while building a procedure from a transcript.
+- Exceptions can continue at any step instead of stopping. Shown on the page and in every export, with a line to that step in the flow diagram.
+- The sample check-in procedure uses the new kind of exception.
+
+Nothing needs converting. Exports of procedures approved before this are byte for byte the same, checked against the Sprint 12 code.
 
 ### Added in Sprint 12
 - Every admin is emailed when an automatic backup fails, and weekly until one works. Needs email connected.
